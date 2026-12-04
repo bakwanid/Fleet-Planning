@@ -16,6 +16,34 @@ export function normalizeNopol(raw: string | number | null | undefined): string 
     .trim();
 }
 
+export function normalizePhoneForWhatsApp(
+  raw: string | number | null | undefined
+): string {
+  if (raw === null || raw === undefined) return '';
+  const digits = String(raw).replace(/\D+/g, '');
+  if (digits.length < 7) return '';
+  if (digits.startsWith('0')) {
+    return `62${digits.slice(1)}`;
+  }
+  if (digits.startsWith('8')) {
+    return `62${digits}`;
+  }
+  return digits;
+}
+
+export function buildWhatsAppUrl(
+  rawPhone: string | number | null | undefined,
+  message?: string
+): string | null {
+  const normalized = normalizePhoneForWhatsApp(rawPhone);
+  if (!normalized) return null;
+  const base = `https://wa.me/${normalized}`;
+  if (message && message.trim()) {
+    return `${base}?text=${encodeURIComponent(message.trim())}`;
+  }
+  return base;
+}
+
 export function normalizeUnitType(
   raw: string | null | undefined,
   aliases: Pick<UnitTypeAlias, 'alias' | 'unitTypeCode'>[] = []
@@ -389,6 +417,7 @@ export function suggestUnitForOrder(
 export interface ParsedImportRow {
   rowIndex: number;
   planDate: string;
+  deliveryDate: string;
   week: string;
   project: string;
   pickup: string;
@@ -403,6 +432,7 @@ export interface ParsedImportRow {
   remarks: string;
   vendorName: string;
   driverName: string;
+  driverPhone: string;
   nopol: string;
   status: TripStatus;
   rit: number;
@@ -417,6 +447,7 @@ export interface ParsedImportRow {
 
 export const DEFAULT_EXCEL_COLUMN_MAP: Record<string, string> = {
   planDate: 'DATE',
+  deliveryDate: 'DELIVERY DATE',
   week: 'WEEK',
   project: 'PROJECT',
   pickup: 'PICKUP',
@@ -431,6 +462,7 @@ export const DEFAULT_EXCEL_COLUMN_MAP: Record<string, string> = {
   remarks: 'REMARKS',
   vendorName: 'Allocation',
   driverName: 'DRIVER',
+  driverPhone: 'NO HP DRIVER',
   nopol: 'NOPOL',
   status: 'STATUS',
   pic: 'PIC',
@@ -499,8 +531,12 @@ export function parseExcelRows(
     const rawVendor = String(getVal(row, 'vendorName') ?? '');
     const normalizedVen = normalizeVendor(rawVendor, vendors, vendorAliases);
 
+    const rawDeliveryDate = getVal(row, 'deliveryDate');
+    const deliveryDate = parseFlexibleDate(rawDeliveryDate) || planDate;
+
     const nopol = normalizeNopol(getVal(row, 'nopol') as string);
     const driverName = String(getVal(row, 'driverName') ?? '').trim();
+    const driverPhone = String(getVal(row, 'driverPhone') ?? '').trim();
     const noted = String(getVal(row, 'noted') ?? '').trim();
     const remarks = String(getVal(row, 'remarks') ?? '').trim();
     const { status, rit } = parseStatusAndRit(
@@ -526,6 +562,7 @@ export function parseExcelRows(
     const parsed: ParsedImportRow = {
       rowIndex: idx + 2,
       planDate,
+      deliveryDate,
       week: String(getVal(row, 'week') ?? '').trim(),
       project,
       pickup,
@@ -540,6 +577,7 @@ export function parseExcelRows(
       remarks,
       vendorName: normalizedVen.vendorName,
       driverName,
+      driverPhone,
       nopol,
       status,
       rit,
@@ -594,16 +632,24 @@ export function formatWhatsAppSummary(
     const totalColly = tripOrders.reduce((sum, item) => sum + item.colly, 0);
     const unitLabel = head.actualUnit || head.unitCharge || '-';
     const loadingTime = head.remarks ? ` (${head.remarks})` : '';
+    const driverWa = buildWhatsAppUrl(head.driverPhone);
+    const driverInfo = driverWa
+      ? `${head.driverName || '-'} (${driverWa})`
+      : head.driverName || '-';
     lines.push(
       `• *Rit ${head.rit} | ${head.nopol || '-'} (${unitLabel})* - ${head.vendorName || '-'}${loadingTime}`
     );
     lines.push(
-      `  Driver: ${head.driverName || '-'} | Status: ${head.status} | Total: ${totalColly} koli`
+      `  Driver: ${driverInfo} | Status: ${head.status} | Total: ${totalColly} koli`
     );
     for (const item of tripOrders) {
       const consoleTag = item.consoleGroup ? `[${item.consoleGroup}] ` : '';
+      const delivTag =
+        item.deliveryDate && item.deliveryDate !== item.planDate
+          ? ` [Kirim: ${item.deliveryDate}]`
+          : '';
       lines.push(
-        `  - ${consoleTag}${item.project} | ${item.pickup || '-'} -> ${item.destination} (${item.colly} koli)`
+        `  - ${consoleTag}${item.project} | ${item.pickup || '-'} -> ${item.destination} (${item.colly} koli)${delivTag}`
       );
     }
     if (head.minKoliOverrideReason) {
@@ -615,7 +661,13 @@ export function formatWhatsAppSummary(
   if (unallocated.length > 0) {
     lines.push('*BELUM DIALOKASI:*');
     for (const o of unallocated) {
-      lines.push(`- ${o.project} | ${o.pickup || '-'} -> ${o.destination} (${o.colly} koli)`);
+      const delivTag =
+        o.deliveryDate && o.deliveryDate !== o.planDate
+          ? ` [Kirim: ${o.deliveryDate}]`
+          : '';
+      lines.push(
+        `- ${o.project} | ${o.pickup || '-'} -> ${o.destination} (${o.colly} koli)${delivTag}`
+      );
     }
   }
 
@@ -699,4 +751,21 @@ export function getMonthEndIsoDate(isoDate: string): string {
   const [year, month] = clean.split('-').map(Number);
   const lastDay = new Date(year, month, 0);
   return getTodayLocalIsoDate(lastDay);
+}
+
+export function computeCopiedDeliveryDate(
+  sourcePlanDate: string,
+  sourceDeliveryDate: string | null | undefined,
+  targetPlanDate: string
+): string {
+  if (!sourceDeliveryDate || sourceDeliveryDate === sourcePlanDate) {
+    return targetPlanDate;
+  }
+  const srcPlanMs = Date.parse(`${sourcePlanDate}T00:00:00Z`);
+  const srcDelivMs = Date.parse(`${sourceDeliveryDate}T00:00:00Z`);
+  if (Number.isNaN(srcPlanMs) || Number.isNaN(srcDelivMs)) {
+    return targetPlanDate;
+  }
+  const diffDays = Math.round((srcDelivMs - srcPlanMs) / 86400000);
+  return shiftIsoDate(targetPlanDate, diffDays);
 }

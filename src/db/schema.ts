@@ -52,6 +52,7 @@ export const units = pgTable('units', {
   id: serial('id').primaryKey(),
   nopol: text('nopol').notNull().unique(),
   driverName: text('driver_name').notNull().default(''),
+  driverPhone: text('driver_phone').notNull().default(''),
   vendorId: integer('vendor_id')
     .references(() => vendors.id, { onDelete: 'cascade' })
     .notNull(),
@@ -87,6 +88,7 @@ export const importTemplates = pgTable('import_templates', {
 export const orders = pgTable('orders', {
   id: serial('id').primaryKey(),
   planDate: text('plan_date').notNull(), // YYYY-MM-DD
+  deliveryDate: text('delivery_date').notNull().default(''), // YYYY-MM-DD
   week: text('week').notNull().default(''),
   project: text('project').notNull(),
   pickup: text('pickup').notNull().default(''),
@@ -101,6 +103,7 @@ export const orders = pgTable('orders', {
   remarks: text('remarks').notNull().default(''),
   vendorName: text('vendor_name').notNull().default(''),
   driverName: text('driver_name').notNull().default(''),
+  driverPhone: text('driver_phone').notNull().default(''),
   nopol: text('nopol').notNull().default(''),
   status: text('status').notNull().default('Contract'), // Contract | On-call | Dedicated | DSV | Reroute
   rit: integer('rit').notNull().default(1),

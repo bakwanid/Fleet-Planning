@@ -1,7 +1,24 @@
 import React, { useState } from 'react';
-import { Plus, Trash2, Edit3, Check, X } from 'lucide-react';
+import * as XLSX from 'xlsx';
+import {
+  Plus,
+  Trash2,
+  Edit3,
+  Check,
+  X,
+  MessageCircle,
+  Download,
+  Upload,
+  FileSpreadsheet,
+  AlertTriangle,
+} from 'lucide-react';
 import { api } from '../lib/api';
-import { normalizeNopol } from '../lib/fleetRules';
+import { downloadMasterDataTemplate } from '../lib/exportUtils';
+import { buildWhatsAppUrl, normalizeNopol } from '../lib/fleetRules';
+import {
+  parseMasterTemplateWorkbook,
+  type ParsedMasterTemplateResult,
+} from '../lib/masterTemplate';
 import type {
   CustomerRule,
   FleetUnit,
@@ -31,9 +48,19 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
 }) => {
   const [subTab, setSubTab] = useState<MasterSubTab>('units');
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [deleting, setDeleting] = useState(false);
+
+  // Template Excel import state
+  const [parsedTemplate, setParsedTemplate] =
+    useState<ParsedMasterTemplateResult | null>(null);
+  const [templateFileName, setTemplateFileName] = useState('');
+  const [templatePreviewTab, setTemplatePreviewTab] = useState<
+    'units' | 'vendors' | 'unitTypes' | 'customers' | 'problems'
+  >('units');
+  const [importingTemplate, setImportingTemplate] = useState(false);
 
   // Vendor form state
   const [editingVendorId, setEditingVendorId] = useState<number | undefined>();
@@ -54,6 +81,7 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
   const [editingUnitId, setEditingUnitId] = useState<number | undefined>();
   const [unitNopol, setUnitNopol] = useState('');
   const [unitDriver, setUnitDriver] = useState('');
+  const [unitDriverPhone, setUnitDriverPhone] = useState('');
   const [unitVendorId, setUnitVendorId] = useState<number>(
     master.vendors[0]?.id || 0
   );
@@ -140,6 +168,7 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
         id: editingUnitId,
         nopol: normalizeNopol(unitNopol),
         driverName: unitDriver,
+        driverPhone: unitDriverPhone.trim(),
         vendorId: Number(unitVendorId),
         unitType,
         status: unitStatus,
@@ -151,6 +180,7 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
       setEditingUnitId(undefined);
       setUnitNopol('');
       setUnitDriver('');
+      setUnitDriverPhone('');
       setUnitMinKoli('');
       setUnitAllowGm(false);
       setUnitIsOnCall(false);
@@ -167,6 +197,7 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
     setEditingUnitId(u.id);
     setUnitNopol(u.nopol);
     setUnitDriver(u.driverName);
+    setUnitDriverPhone(u.driverPhone || '');
     setUnitVendorId(u.vendorId);
     setUnitType(u.unitType);
     setUnitStatus(u.status);
@@ -274,6 +305,7 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
           setEditingUnitId(undefined);
           setUnitNopol('');
           setUnitDriver('');
+          setUnitDriverPhone('');
           setUnitMinKoli('');
           setUnitNotes('');
         }
@@ -307,6 +339,76 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
       setDeleteTarget(null);
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const handleUploadMasterTemplate = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setError(null);
+    setNotice(null);
+    try {
+      const buffer = await file.arrayBuffer();
+      const wb = XLSX.read(buffer, { type: 'array' });
+      const sheets = wb.SheetNames.map((name) => ({
+        name,
+        rows: XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets[name], {
+          defval: '',
+        }),
+      }));
+      const parsed = parseMasterTemplateWorkbook(sheets, master);
+      const totalValid =
+        parsed.vendors.length +
+        parsed.unitTypes.length +
+        parsed.units.length +
+        parsed.customers.length;
+      if (totalValid === 0 && parsed.problemRows.length === 0) {
+        setError(
+          'File Excel tidak memiliki sheet atau kolom Master Data yang dikenali. Gunakan "Unduh Template (.xlsx)" sebagai acuan.'
+        );
+        return;
+      }
+      setParsedTemplate(parsed);
+      setTemplateFileName(file.name);
+      if (parsed.units.length > 0) setTemplatePreviewTab('units');
+      else if (parsed.vendors.length > 0) setTemplatePreviewTab('vendors');
+      else if (parsed.customers.length > 0) setTemplatePreviewTab('customers');
+      else if (parsed.unitTypes.length > 0) setTemplatePreviewTab('unitTypes');
+      else setTemplatePreviewTab('problems');
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal membaca file template Excel.'
+      );
+    }
+  };
+
+  const handleApplyMasterTemplate = async () => {
+    if (!parsedTemplate) return;
+    setError(null);
+    setNotice(null);
+    setImportingTemplate(true);
+    try {
+      const res = await api.importMasterBulk({
+        unitTypes: parsedTemplate.unitTypes,
+        vendors: parsedTemplate.vendors,
+        units: parsedTemplate.units,
+        customers: parsedTemplate.customers,
+      });
+      setParsedTemplate(null);
+      setTemplateFileName('');
+      setNotice(
+        `Template berhasil diterapkan: ${res.unitTypesSaved} tipe unit, ${res.vendorsSaved} vendor, ${res.unitsSaved} unit armada, ${res.customersSaved} aturan customer.`
+      );
+      await onRefresh();
+    } catch (err: unknown) {
+      setError((err as Error).message);
+    } finally {
+      setImportingTemplate(false);
     }
   };
 
@@ -368,6 +470,317 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
           {error}
         </div>
       )}
+      {notice && (
+        <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 flex items-center justify-between gap-2">
+          <span>{notice}</span>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            className="text-emerald-700 hover:text-emerald-900 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Template Excel Master Data Bar */}
+      <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <FileSpreadsheet className="w-4 h-4 text-blue-700 mt-0.5 shrink-0" />
+            <div>
+              <h3 className="text-xs font-semibold text-slate-900">
+                Template Excel Master Data Armada &amp; Aturan
+              </h3>
+              <p className="text-xs text-slate-500">
+                Unduh template 4 sheet (Tipe Unit, Vendor, Unit Armada, Aturan Customer), ekspor data saat ini untuk diedit, atau impor massal dari template.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => downloadMasterDataTemplate('blank')}
+              className="px-3 py-1.5 text-xs font-medium bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 rounded-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Unduh Template (.xlsx)
+            </button>
+            <button
+              type="button"
+              onClick={() => downloadMasterDataTemplate('current', master)}
+              className="px-3 py-1.5 text-xs font-medium bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 rounded-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Export Data ke Template
+            </button>
+            {canEdit && (
+              <label className="px-3 py-1.5 text-xs font-medium bg-blue-700 hover:bg-blue-800 text-white rounded-md inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
+                <Upload className="w-3.5 h-3.5" />
+                Import Template Excel
+                <input
+                  type="file"
+                  accept=".xlsx,.xls,.csv"
+                  aria-label="Import Template Excel Master Data"
+                  onChange={handleUploadMasterTemplate}
+                  className="hidden"
+                />
+              </label>
+            )}
+          </div>
+        </div>
+
+        {parsedTemplate && (
+          <div className="border-t border-slate-200 pt-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-semibold text-slate-900">
+                  Preview Template: {templateFileName}
+                </p>
+                <p className="text-xs text-slate-500">
+                  Data yang cocok (kode tipe, nama vendor, nopol, atau project) akan diperbarui otomatis; data baru akan ditambahkan.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setParsedTemplate(null);
+                    setTemplateFileName('');
+                  }}
+                  className="px-3 py-1.5 text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-md cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    importingTemplate ||
+                    parsedTemplate.vendors.length +
+                      parsedTemplate.unitTypes.length +
+                      parsedTemplate.units.length +
+                      parsedTemplate.customers.length ===
+                      0
+                  }
+                  onClick={handleApplyMasterTemplate}
+                  className="px-3.5 py-1.5 text-xs font-medium bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white rounded-md cursor-pointer"
+                >
+                  {importingTemplate ? 'Menyimpan...' : 'Terapkan ke Master Data'}
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  ['units', `Unit Armada (${parsedTemplate.units.length})`],
+                  ['vendors', `Vendor (${parsedTemplate.vendors.length})`],
+                  ['unitTypes', `Tipe Unit (${parsedTemplate.unitTypes.length})`],
+                  ['customers', `Aturan Customer (${parsedTemplate.customers.length})`],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setTemplatePreviewTab(key)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md cursor-pointer ${
+                    templatePreviewTab === key
+                      ? 'bg-blue-50 text-blue-800 border border-blue-200'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+              {parsedTemplate.problemRows.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setTemplatePreviewTab('problems')}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md inline-flex items-center gap-1 cursor-pointer ${
+                    templatePreviewTab === 'problems'
+                      ? 'bg-red-50 text-red-800 border border-red-200'
+                      : 'text-red-700 hover:bg-red-50'
+                  }`}
+                >
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  Bermasalah ({parsedTemplate.problemRows.length})
+                </button>
+              )}
+            </div>
+
+            <div className="overflow-x-auto border border-slate-200 rounded-md max-h-60">
+              {templatePreviewTab === 'units' && (
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                      <th className="py-2 px-3">Baris</th>
+                      <th className="py-2 px-3">Nopol</th>
+                      <th className="py-2 px-3">Vendor</th>
+                      <th className="py-2 px-3">Tipe</th>
+                      <th className="py-2 px-3">Driver</th>
+                      <th className="py-2 px-3">No. HP / WA</th>
+                      <th className="py-2 px-3 text-right">Min Koli</th>
+                      <th className="py-2 px-3">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {parsedTemplate.units.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="py-4 px-3 text-center text-slate-500">
+                          Tidak ada baris Unit Armada pada file ini.
+                        </td>
+                      </tr>
+                    ) : (
+                      parsedTemplate.units.map((u) => (
+                        <tr key={`${u.rowIndex}-${u.nopol}`}>
+                          <td className="py-1.5 px-3 font-mono text-slate-400">#{u.rowIndex}</td>
+                          <td className="py-1.5 px-3 font-mono font-semibold">{u.nopol}</td>
+                          <td className="py-1.5 px-3">{u.vendorName}</td>
+                          <td className="py-1.5 px-3">
+                            {u.unitType}
+                            {u.allowAsGm ? ' / GM' : ''}
+                          </td>
+                          <td className="py-1.5 px-3">{u.driverName || '-'}</td>
+                          <td className="py-1.5 px-3 font-mono">{u.driverPhone || '-'}</td>
+                          <td className="py-1.5 px-3 text-right font-mono">{u.minKoli ?? '-'}</td>
+                          <td className="py-1.5 px-3">{u.status}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              )}
+
+              {templatePreviewTab === 'vendors' && (
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                      <th className="py-2 px-3">Baris</th>
+                      <th className="py-2 px-3">Vendor</th>
+                      <th className="py-2 px-3">Tipe</th>
+                      <th className="py-2 px-3">Aktif</th>
+                      <th className="py-2 px-3">Alias</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {parsedTemplate.vendors.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-4 px-3 text-center text-slate-500">
+                          Tidak ada baris Vendor pada file ini.
+                        </td>
+                      </tr>
+                    ) : (
+                      parsedTemplate.vendors.map((v) => (
+                        <tr key={`${v.rowIndex}-${v.name}`}>
+                          <td className="py-1.5 px-3 font-mono text-slate-400">#{v.rowIndex}</td>
+                          <td className="py-1.5 px-3 font-semibold">{v.name}</td>
+                          <td className="py-1.5 px-3">{v.type}</td>
+                          <td className="py-1.5 px-3">{v.isActive ? 'Aktif' : 'Nonaktif'}</td>
+                          <td className="py-1.5 px-3 font-mono">{v.aliases.join(', ') || '-'}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              )}
+
+              {templatePreviewTab === 'unitTypes' && (
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                      <th className="py-2 px-3">Baris</th>
+                      <th className="py-2 px-3">Kode</th>
+                      <th className="py-2 px-3">Keterangan</th>
+                      <th className="py-2 px-3 text-right">Default Min Koli</th>
+                      <th className="py-2 px-3">Alias</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {parsedTemplate.unitTypes.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-4 px-3 text-center text-slate-500">
+                          Tidak ada baris Tipe Unit pada file ini.
+                        </td>
+                      </tr>
+                    ) : (
+                      parsedTemplate.unitTypes.map((t) => (
+                        <tr key={`${t.rowIndex}-${t.code}`}>
+                          <td className="py-1.5 px-3 font-mono text-slate-400">#{t.rowIndex}</td>
+                          <td className="py-1.5 px-3 font-mono font-semibold">{t.code}</td>
+                          <td className="py-1.5 px-3">{t.description || '-'}</td>
+                          <td className="py-1.5 px-3 text-right font-mono">{t.defaultMinKoli ?? '-'}</td>
+                          <td className="py-1.5 px-3 font-mono">{t.aliases.join(', ') || '-'}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              )}
+
+              {templatePreviewTab === 'customers' && (
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                      <th className="py-2 px-3">Baris</th>
+                      <th className="py-2 px-3">Project</th>
+                      <th className="py-2 px-3">Pickup Default</th>
+                      <th className="py-2 px-3">Diizinkan</th>
+                      <th className="py-2 px-3">Dilarang</th>
+                      <th className="py-2 px-3">Vendor Prioritas</th>
+                      <th className="py-2 px-3">Jam Muat</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {parsedTemplate.customers.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="py-4 px-3 text-center text-slate-500">
+                          Tidak ada baris Aturan Customer pada file ini.
+                        </td>
+                      </tr>
+                    ) : (
+                      parsedTemplate.customers.map((c) => (
+                        <tr key={`${c.rowIndex}-${c.name}`}>
+                          <td className="py-1.5 px-3 font-mono text-slate-400">#{c.rowIndex}</td>
+                          <td className="py-1.5 px-3 font-semibold">{c.name}</td>
+                          <td className="py-1.5 px-3">{c.defaultPickup || '-'}</td>
+                          <td className="py-1.5 px-3">{c.allowedUnitTypes.join(', ') || 'Semua'}</td>
+                          <td className="py-1.5 px-3 text-red-700">{c.forbiddenUnitTypes.join(', ') || '-'}</td>
+                          <td className="py-1.5 px-3">{c.priorityVendor || '-'}</td>
+                          <td className="py-1.5 px-3">{c.defaultLoadingTime || '-'}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              )}
+
+              {templatePreviewTab === 'problems' && (
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-red-50 border-b border-red-200 text-red-800">
+                      <th className="py-2 px-3">Sheet</th>
+                      <th className="py-2 px-3">Baris</th>
+                      <th className="py-2 px-3">Identitas</th>
+                      <th className="py-2 px-3">Keterangan Masalah</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {parsedTemplate.problemRows.map((p, idx) => (
+                      <tr key={`${p.sheetName}-${p.rowIndex}-${idx}`}>
+                        <td className="py-1.5 px-3 font-medium">{p.sheetName}</td>
+                        <td className="py-1.5 px-3 font-mono">#{p.rowIndex}</td>
+                        <td className="py-1.5 px-3 font-mono">{p.identifier}</td>
+                        <td className="py-1.5 px-3 text-red-700">{p.issues.join('; ')}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
 
       {subTab === 'units' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -387,6 +800,7 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
                       setEditingUnitId(undefined);
                       setUnitNopol('');
                       setUnitDriver('');
+                      setUnitDriverPhone('');
                       setUnitMinKoli('');
                       setUnitNotes('');
                     }}
@@ -458,6 +872,25 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
                   />
                 </div>
                 <div>
+                  <label
+                    htmlFor="master-unit-driver-phone"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    No. HP / WA Driver
+                  </label>
+                  <input
+                    id="master-unit-driver-phone"
+                    type="tel"
+                    value={unitDriverPhone}
+                    onChange={(e) => setUnitDriverPhone(e.target.value)}
+                    placeholder="081234567890"
+                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
                     Minimum Koli (kosong = bebas)
                   </label>
@@ -470,22 +903,21 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
                     className="w-full px-3 py-2 text-sm tabular-nums border border-slate-300 rounded-md"
                   />
                 </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Status Unit
-                </label>
-                <select
-                  value={unitStatus}
-                  onChange={(e) =>
-                    setUnitStatus(e.target.value as 'aktif' | 'maintenance')
-                  }
-                  className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-md bg-white"
-                >
-                  <option value="aktif">Aktif</option>
-                  <option value="maintenance">Maintenance</option>
-                </select>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Status Unit
+                  </label>
+                  <select
+                    value={unitStatus}
+                    onChange={(e) =>
+                      setUnitStatus(e.target.value as 'aktif' | 'maintenance')
+                    }
+                    className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                  >
+                    <option value="aktif">Aktif</option>
+                    <option value="maintenance">Maintenance</option>
+                  </select>
+                </div>
               </div>
 
               <div className="flex flex-col gap-2 pt-1">
@@ -594,7 +1026,28 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
                         )}
                       </td>
                       <td className="py-2.5 px-3 whitespace-nowrap">
-                        {u.driverName || '-'}
+                        <div className="font-medium text-slate-800">
+                          {u.driverName || '-'}
+                        </div>
+                        {u.driverPhone && (() => {
+                          const waUrl = buildWhatsAppUrl(u.driverPhone);
+                          return waUrl ? (
+                            <a
+                              href={waUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              aria-label={`WhatsApp driver ${u.driverName || u.nopol}`}
+                              className="inline-flex items-center gap-1 text-[11px] font-mono text-emerald-700 hover:text-emerald-900 hover:underline mt-0.5"
+                            >
+                              <MessageCircle className="w-3 h-3 shrink-0" />
+                              {u.driverPhone}
+                            </a>
+                          ) : (
+                            <span className="text-[11px] font-mono text-slate-500">
+                              {u.driverPhone}
+                            </span>
+                          );
+                        })()}
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums">
                         {u.minKoli ?? '-'}

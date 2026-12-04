@@ -8,10 +8,12 @@ import {
   AlertTriangle,
   CheckCircle2,
   Trash2,
+  MessageCircle,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { downloadSampleExcelTemplate } from '../lib/exportUtils';
 import {
+  buildWhatsAppUrl,
   DEFAULT_EXCEL_COLUMN_MAP,
   normalizeNopol,
   normalizeUnitType,
@@ -34,7 +36,8 @@ interface OrdersImportViewProps {
 }
 
 const MAPPING_FIELDS: Array<{ key: string; label: string; required?: boolean }> = [
-  { key: 'planDate', label: 'Tanggal (DATE)', required: true },
+  { key: 'planDate', label: 'Tanggal Plan (DATE)', required: true },
+  { key: 'deliveryDate', label: 'Tanggal Kirim (DELIVERY DATE)' },
   { key: 'project', label: 'Customer / Project', required: true },
   { key: 'pickup', label: 'Lokasi Pickup' },
   { key: 'route', label: 'Rute' },
@@ -47,6 +50,7 @@ const MAPPING_FIELDS: Array<{ key: string; label: string; required?: boolean }> 
   { key: 'vendorName', label: 'Vendor (Allocation)' },
   { key: 'nopol', label: 'Nopol' },
   { key: 'driverName', label: 'Driver' },
+  { key: 'driverPhone', label: 'No. HP Driver (WA)' },
   { key: 'status', label: 'Status Trip' },
   { key: 'noted', label: 'Catatan / Console (NOTED)' },
   { key: 'remarks', label: 'Jam Muat (REMARKS)' },
@@ -72,8 +76,12 @@ export const OrdersImportView: React.FC<OrdersImportViewProps> = ({
 
   // Manual order state
   const [mDate, setMDate] = useState(planDate);
+  const [mDeliveryDate, setMDeliveryDate] = useState(planDate);
+  const [mDeliveryTouched, setMDeliveryTouched] = useState(false);
   useEffect(() => {
     setMDate(planDate);
+    setMDeliveryDate(planDate);
+    setMDeliveryTouched(false);
   }, [planDate]);
   const [mProject, setMProject] = useState(master.customers[0]?.name || 'NIKE');
   const [mPickup, setMPickup] = useState(master.customers[0]?.defaultPickup || 'F14');
@@ -85,6 +93,7 @@ export const OrdersImportView: React.FC<OrdersImportViewProps> = ({
   const [mVendor, setMVendor] = useState('');
   const [mNopol, setMNopol] = useState('');
   const [mDriver, setMDriver] = useState('');
+  const [mDriverPhone, setMDriverPhone] = useState('');
   const [mStatus, setMStatus] = useState<TripStatus>('Contract');
   const [mRit, setMRit] = useState('1');
   const [mNoted, setMNoted] = useState('');
@@ -123,6 +132,7 @@ export const OrdersImportView: React.FC<OrdersImportViewProps> = ({
     try {
       await api.createOrder({
         planDate: mDate,
+        deliveryDate: mDeliveryDate || mDate,
         project: mProject,
         pickup: mPickup,
         route: mRoute,
@@ -135,6 +145,7 @@ export const OrdersImportView: React.FC<OrdersImportViewProps> = ({
         vendorName: mVendor,
         nopol: normalizeNopol(mNopol),
         driverName: mDriver,
+        driverPhone: mDriverPhone,
         status: mStatus,
         rit: Math.max(1, Number(mRit) || 1),
         noted: mNoted,
@@ -143,6 +154,8 @@ export const OrdersImportView: React.FC<OrdersImportViewProps> = ({
       });
       setMDestination('');
       setMNoted('');
+      setMDriverPhone('');
+      setMDeliveryTouched(false);
       setNotice('Order baru berhasil disimpan.');
       await onRefreshOrders();
     } catch (err: unknown) {
@@ -501,7 +514,8 @@ export const OrdersImportView: React.FC<OrdersImportViewProps> = ({
                     <thead>
                       <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
                         <th className="py-2 px-3">Baris</th>
-                        <th className="py-2 px-3">Tanggal</th>
+                        <th className="py-2 px-3">Tgl Plan</th>
+                        <th className="py-2 px-3">Tgl Kirim</th>
                         <th className="py-2 px-3">Project</th>
                         <th className="py-2 px-3">Pickup</th>
                         <th className="py-2 px-3">Tujuan</th>
@@ -509,38 +523,67 @@ export const OrdersImportView: React.FC<OrdersImportViewProps> = ({
                         <th className="py-2 px-3">Unit Charge</th>
                         <th className="py-2 px-3">Vendor</th>
                         <th className="py-2 px-3">Nopol</th>
+                        <th className="py-2 px-3">Driver / WA</th>
                         <th className="py-2 px-3">Status / Rit</th>
                         <th className="py-2 px-3">Console / Catatan</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200">
-                      {parsedResult.validRows.map((r) => (
-                        <tr key={r.rowIndex}>
-                          <td className="py-2 px-3 font-mono tabular-nums text-slate-400">
-                            #{r.rowIndex}
-                          </td>
-                          <td className="py-2 px-3 font-mono tabular-nums">
-                            {r.planDate}
-                          </td>
-                          <td className="py-2 px-3 font-semibold">{r.project}</td>
-                          <td className="py-2 px-3">{r.pickup || '-'}</td>
-                          <td className="py-2 px-3">{r.destination}</td>
-                          <td className="py-2 px-3 text-right font-mono tabular-nums">
-                            {r.colly}
-                          </td>
-                          <td className="py-2 px-3">{r.unitCharge || '-'}</td>
-                          <td className="py-2 px-3">{r.vendorName || '-'}</td>
-                          <td className="py-2 px-3 font-mono">{r.nopol || '-'}</td>
-                          <td className="py-2 px-3 whitespace-nowrap">
-                            {r.status} · Rit {r.rit}
-                          </td>
-                          <td className="py-2 px-3 text-slate-600">
-                            {[r.consoleGroup, r.noted, r.remarks]
-                              .filter(Boolean)
-                              .join(' · ') || '-'}
-                          </td>
-                        </tr>
-                      ))}
+                      {parsedResult.validRows.map((r) => {
+                        const waUrl = buildWhatsAppUrl(r.driverPhone);
+                        const hasCustomDeliv =
+                          r.deliveryDate && r.deliveryDate !== r.planDate;
+                        return (
+                          <tr key={r.rowIndex}>
+                            <td className="py-2 px-3 font-mono tabular-nums text-slate-400">
+                              #{r.rowIndex}
+                            </td>
+                            <td className="py-2 px-3 font-mono tabular-nums whitespace-nowrap">
+                              {r.planDate}
+                            </td>
+                            <td
+                              className={`py-2 px-3 font-mono tabular-nums whitespace-nowrap ${
+                                hasCustomDeliv
+                                  ? 'text-blue-700 font-semibold'
+                                  : 'text-slate-600'
+                              }`}
+                            >
+                              {r.deliveryDate || r.planDate}
+                            </td>
+                            <td className="py-2 px-3 font-semibold">{r.project}</td>
+                            <td className="py-2 px-3">{r.pickup || '-'}</td>
+                            <td className="py-2 px-3">{r.destination}</td>
+                            <td className="py-2 px-3 text-right font-mono tabular-nums">
+                              {r.colly}
+                            </td>
+                            <td className="py-2 px-3">{r.unitCharge || '-'}</td>
+                            <td className="py-2 px-3">{r.vendorName || '-'}</td>
+                            <td className="py-2 px-3 font-mono">{r.nopol || '-'}</td>
+                            <td className="py-2 px-3">
+                              <div>{r.driverName || '-'}</div>
+                              {waUrl && (
+                                <a
+                                  href={waUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-[11px] font-mono text-emerald-700 hover:underline"
+                                >
+                                  <MessageCircle className="w-3 h-3" />
+                                  {r.driverPhone}
+                                </a>
+                              )}
+                            </td>
+                            <td className="py-2 px-3 whitespace-nowrap">
+                              {r.status} · Rit {r.rit}
+                            </td>
+                            <td className="py-2 px-3 text-slate-600">
+                              {[r.consoleGroup, r.noted, r.remarks]
+                                .filter(Boolean)
+                                .join(' · ') || '-'}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 ) : parsedResult.problemRows.length === 0 ? (
@@ -595,15 +638,42 @@ export const OrdersImportView: React.FC<OrdersImportViewProps> = ({
           </h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Tanggal
+              <label
+                htmlFor="manual-plan-date"
+                className="block text-xs font-medium text-slate-700 mb-1"
+              >
+                Tanggal Plan
               </label>
               <input
+                id="manual-plan-date"
                 type="date"
                 required
                 value={mDate}
-                onChange={(e) => setMDate(e.target.value)}
-                className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md"
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setMDate(val);
+                  if (!mDeliveryTouched) setMDeliveryDate(val);
+                }}
+                className="w-full px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="manual-delivery-date"
+                className="block text-xs font-medium text-slate-700 mb-1"
+              >
+                Tanggal Kirim
+              </label>
+              <input
+                id="manual-delivery-date"
+                type="date"
+                required
+                value={mDeliveryDate}
+                onChange={(e) => {
+                  setMDeliveryDate(e.target.value);
+                  setMDeliveryTouched(true);
+                }}
+                className="w-full px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-md"
               />
             </div>
             <div>
@@ -624,25 +694,22 @@ export const OrdersImportView: React.FC<OrdersImportViewProps> = ({
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Pickup
+                Pickup &amp; Rute
               </label>
-              <input
-                value={mPickup}
-                onChange={(e) => setMPickup(e.target.value)}
-                placeholder="F14 / CELLA"
-                className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Rute
-              </label>
-              <input
-                value={mRoute}
-                onChange={(e) => setMRoute(e.target.value)}
-                placeholder="JKT-BDG"
-                className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md"
-              />
+              <div className="flex gap-2">
+                <input
+                  value={mPickup}
+                  onChange={(e) => setMPickup(e.target.value)}
+                  placeholder="Pickup (F14)"
+                  className="w-1/2 px-2.5 py-1.5 text-sm border border-slate-300 rounded-md"
+                />
+                <input
+                  value={mRoute}
+                  onChange={(e) => setMRoute(e.target.value)}
+                  placeholder="Rute"
+                  className="w-1/2 px-2.5 py-1.5 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
             </div>
 
             <div className="sm:col-span-2">
@@ -772,22 +839,38 @@ export const OrdersImportView: React.FC<OrdersImportViewProps> = ({
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                ATD / Driver
+                Driver &amp; ATD
               </label>
               <div className="flex gap-2">
                 <input
                   value={mDriver}
                   onChange={(e) => setMDriver(e.target.value)}
-                  placeholder="Driver"
-                  className="w-1/2 px-2.5 py-1.5 text-sm border border-slate-300 rounded-md"
+                  placeholder="Nama driver"
+                  className="w-3/5 px-2.5 py-1.5 text-sm border border-slate-300 rounded-md"
                 />
                 <input
                   value={mAtd}
                   onChange={(e) => setMAtd(e.target.value)}
                   placeholder="ATD"
-                  className="w-1/2 px-2.5 py-1.5 text-sm border border-slate-300 rounded-md"
+                  className="w-2/5 px-2.5 py-1.5 text-sm border border-slate-300 rounded-md"
                 />
               </div>
+            </div>
+            <div>
+              <label
+                htmlFor="manual-driver-phone"
+                className="block text-xs font-medium text-slate-700 mb-1"
+              >
+                No. HP / WA Driver (opsional)
+              </label>
+              <input
+                id="manual-driver-phone"
+                type="tel"
+                value={mDriverPhone}
+                onChange={(e) => setMDriverPhone(e.target.value)}
+                placeholder="08123456789"
+                className="w-full px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-md"
+              />
             </div>
           </div>
 
@@ -818,9 +901,11 @@ export const OrdersImportView: React.FC<OrdersImportViewProps> = ({
                 <th className="py-2.5 px-4">Project</th>
                 <th className="py-2.5 px-4">Pickup</th>
                 <th className="py-2.5 px-4">Tujuan</th>
+                <th className="py-2.5 px-4">Tgl Kirim</th>
                 <th className="py-2.5 px-4 text-right">Koli</th>
                 <th className="py-2.5 px-4">Unit</th>
                 <th className="py-2.5 px-4">Nopol</th>
+                <th className="py-2.5 px-4">Driver / WA</th>
                 <th className="py-2.5 px-4">Status · Rit</th>
                 <th className="py-2.5 px-4">Jam Muat</th>
                 {canEdit && <th className="py-2.5 px-4 text-right">Hapus</th>}
@@ -829,57 +914,115 @@ export const OrdersImportView: React.FC<OrdersImportViewProps> = ({
             <tbody className="divide-y divide-slate-200">
               {orders.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-6 px-4 text-center text-slate-500">
+                  <td
+                    colSpan={canEdit ? 11 : 10}
+                    className="py-6 px-4 text-center text-slate-500"
+                  >
                     Belum ada order pada tanggal {planDate}.
                   </td>
                 </tr>
               ) : (
-                orders.map((o) => (
-                  <tr key={o.id} className="hover:bg-slate-50">
-                    <td className="py-2 px-4 font-semibold">{o.project}</td>
-                    <td className="py-2 px-4">{o.pickup || '-'}</td>
-                    <td className="py-2 px-4">
-                      {o.destination}
-                      {o.consoleGroup && (
-                        <span className="ml-2 text-xs text-blue-700 font-medium">
-                          [{o.consoleGroup}]
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-2 px-4 text-right font-mono tabular-nums">
-                      {o.colly}
-                    </td>
-                    <td className="py-2 px-4">
-                      {o.actualUnit || o.unitCharge || '-'}
-                    </td>
-                    <td className="py-2 px-4 font-mono">
-                      {o.nopol || (
-                        <span className="text-slate-400 font-sans">Belum</span>
-                      )}
-                    </td>
-                    <td className="py-2 px-4 whitespace-nowrap">
-                      {o.status} · Rit {o.rit}
-                    </td>
-                    <td className="py-2 px-4 whitespace-nowrap">
-                      {o.remarks || '-'}
-                    </td>
-                    {canEdit && (
-                      <td className="py-2 px-4 text-right">
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await api.deleteOrder(o.id);
-                            await onRefreshOrders();
-                          }}
-                          aria-label={`Hapus order ${o.project} ${o.destination}`}
-                          className="text-slate-400 hover:text-red-600 cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                orders.map((o) => {
+                  const waUrl = buildWhatsAppUrl(o.driverPhone);
+                  const effectiveDeliv = o.deliveryDate || o.planDate;
+                  return (
+                    <tr key={o.id} className="hover:bg-slate-50">
+                      <td className="py-2 px-4 font-semibold">{o.project}</td>
+                      <td className="py-2 px-4">{o.pickup || '-'}</td>
+                      <td className="py-2 px-4">
+                        {o.destination}
+                        {o.consoleGroup && (
+                          <span className="ml-2 text-xs text-blue-700 font-medium">
+                            [{o.consoleGroup}]
+                          </span>
+                        )}
                       </td>
-                    )}
-                  </tr>
-                ))
+                      <td className="py-2 px-4 font-mono whitespace-nowrap">
+                        {canEdit ? (
+                          <input
+                            type="date"
+                            aria-label={`Tanggal kirim ${o.project} ${o.destination}`}
+                            value={effectiveDeliv}
+                            onChange={async (e) => {
+                              const nextDeliv = e.target.value;
+                              if (!nextDeliv) return;
+                              try {
+                                await api.updateOrder(o.id, {
+                                  deliveryDate: nextDeliv,
+                                });
+                                await onRefreshOrders();
+                              } catch (err: unknown) {
+                                setError((err as Error).message);
+                              }
+                            }}
+                            className={`px-2 py-1 text-xs font-mono border rounded ${
+                              effectiveDeliv !== o.planDate
+                                ? 'border-blue-300 bg-blue-50 text-blue-800 font-semibold'
+                                : 'border-slate-200 bg-white text-slate-700'
+                            }`}
+                          />
+                        ) : (
+                          <span
+                            className={
+                              effectiveDeliv !== o.planDate
+                                ? 'text-blue-700 font-semibold'
+                                : ''
+                            }
+                          >
+                            {effectiveDeliv}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2 px-4 text-right font-mono tabular-nums">
+                        {o.colly}
+                      </td>
+                      <td className="py-2 px-4">
+                        {o.actualUnit || o.unitCharge || '-'}
+                      </td>
+                      <td className="py-2 px-4 font-mono">
+                        {o.nopol || (
+                          <span className="text-slate-400 font-sans">Belum</span>
+                        )}
+                      </td>
+                      <td className="py-2 px-4 whitespace-nowrap">
+                        <div className="text-slate-800">{o.driverName || '-'}</div>
+                        {waUrl && (
+                          <a
+                            href={waUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label={`Chat WhatsApp driver ${o.driverName || o.nopol || o.destination}`}
+                            className="inline-flex items-center gap-1 text-xs font-mono text-emerald-700 hover:text-emerald-800 hover:underline mt-0.5"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                            {o.driverPhone}
+                          </a>
+                        )}
+                      </td>
+                      <td className="py-2 px-4 whitespace-nowrap">
+                        {o.status} · Rit {o.rit}
+                      </td>
+                      <td className="py-2 px-4 whitespace-nowrap">
+                        {o.remarks || '-'}
+                      </td>
+                      {canEdit && (
+                        <td className="py-2 px-4 text-right">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await api.deleteOrder(o.id);
+                              await onRefreshOrders();
+                            }}
+                            aria-label={`Hapus order ${o.project} ${o.destination}`}
+                            className="text-slate-400 hover:text-red-600 cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>

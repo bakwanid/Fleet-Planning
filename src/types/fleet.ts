@@ -40,6 +40,7 @@ export interface FleetUnit {
   id: number;
   nopol: string;
   driverName: string;
+  driverPhone: string;
   vendorId: number;
   vendorName?: string;
   vendorType?: 'Kontrak' | 'On-call';
@@ -75,6 +76,7 @@ export type TripStatus = 'Contract' | 'On-call' | 'Dedicated' | 'DSV' | 'Reroute
 export interface FleetOrder {
   id: number;
   planDate: string;
+  deliveryDate: string;
   week: string;
   project: string;
   pickup: string;
@@ -89,6 +91,7 @@ export interface FleetOrder {
   remarks: string;
   vendorName: string;
   driverName: string;
+  driverPhone: string;
   nopol: string;
   status: TripStatus;
   rit: number;

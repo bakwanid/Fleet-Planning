@@ -12,10 +12,12 @@ import {
   CopyPlus,
   Check,
   X,
+  MessageCircle,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { exportPlanningToExcel, exportPlanningToPdf } from '../lib/exportUtils';
 import {
+  buildWhatsAppUrl,
   checkCustomerRules,
   checkUnitRitConflict,
   formatWhatsAppSummary,
@@ -67,11 +69,13 @@ export const PlanningBoard: React.FC<PlanningBoardProps> = ({
   const [allocModalOrder, setAllocModalOrder] = useState<FleetOrder | null>(null);
   const [allocUnitId, setAllocUnitId] = useState<number>(0);
   const [allocRit, setAllocRit] = useState<number>(1);
+  const [allocDeliveryDate, setAllocDeliveryDate] = useState<string>('');
   const [allocActualUnit, setAllocActualUnit] = useState<string>('');
   const [allocStatus, setAllocStatus] = useState<TripStatus>('Contract');
   const [allocConsole, setAllocConsole] = useState<string>('');
   const [allocRemarks, setAllocRemarks] = useState<string>('');
   const [allocDriver, setAllocDriver] = useState<string>('');
+  const [allocDriverPhone, setAllocDriverPhone] = useState<string>('');
   const [allocMinConfirmed, setAllocMinConfirmed] = useState<boolean>(false);
   const [allocMinReason, setAllocMinReason] = useState<string>('');
   const [submittingAlloc, setSubmittingAlloc] = useState(false);
@@ -88,6 +92,7 @@ export const PlanningBoard: React.FC<PlanningBoardProps> = ({
   const [ocUnitType, setOcUnitType] = useState('CDE');
   const [ocNopol, setOcNopol] = useState('');
   const [ocDriver, setOcDriver] = useState('');
+  const [ocDriverPhone, setOcDriverPhone] = useState('');
 
   // Copy Plan Modal State
   const [showCopyModal, setShowCopyModal] = useState(false);
@@ -204,6 +209,7 @@ export const PlanningBoard: React.FC<PlanningBoardProps> = ({
     setAllocModalOrder(order);
     setAllocUnitId(unit.id);
     setAllocRit(order.rit || 1);
+    setAllocDeliveryDate(order.deliveryDate || order.planDate || planDate);
     setAllocActualUnit(suggestedType || (order.unitCharge === 'GM' && unit.allowAsGm ? 'GM' : unit.unitType));
     setAllocStatus(
       unit.isOnCall || unit.vendorType === 'On-call' ? 'On-call' : order.status || 'Contract'
@@ -211,6 +217,7 @@ export const PlanningBoard: React.FC<PlanningBoardProps> = ({
     setAllocConsole(order.consoleGroup || '');
     setAllocRemarks(order.remarks || '');
     setAllocDriver(unit.driverName || '');
+    setAllocDriverPhone(unit.driverPhone || order.driverPhone || '');
     setAllocMinConfirmed(false);
     setAllocMinReason(order.minKoliOverrideReason || '');
     setError(null);
@@ -292,6 +299,7 @@ export const PlanningBoard: React.FC<PlanningBoardProps> = ({
     try {
       await api.allocateOrder(allocModalOrder.id, {
         planDate,
+        deliveryDate: allocDeliveryDate || planDate,
         unitId: allocUnitId,
         rit: allocRit,
         actualUnit: allocActualUnit,
@@ -299,16 +307,17 @@ export const PlanningBoard: React.FC<PlanningBoardProps> = ({
         consoleGroup: allocConsole,
         remarks: allocRemarks,
         driverName: allocDriver,
+        driverPhone: allocDriverPhone,
         minKoliOverrideReason: !allocValidation.minCheck.isValid
           ? allocMinReason
           : '',
       });
+      await onRefreshOrders();
       setAllocModalOrder(null);
       setSelectedOrderForAssign(null);
       setNotice(
         `Order ${allocModalOrder.project} (${allocModalOrder.destination}) dialokasikan ke ${allocValidation.unit.nopol} Rit ${allocRit}.`
       );
-      await onRefreshOrders();
     } catch (err: unknown) {
       setError((err as Error).message);
     } finally {
@@ -333,6 +342,7 @@ export const PlanningBoard: React.FC<PlanningBoardProps> = ({
       await api.saveUnit({
         nopol: autoNopol,
         driverName: ocDriver || 'Driver On-call',
+        driverPhone: ocDriverPhone.trim(),
         vendorId: ocVendorId,
         unitType: ocUnitType,
         status: 'aktif',
@@ -344,6 +354,7 @@ export const PlanningBoard: React.FC<PlanningBoardProps> = ({
       setShowOnCallModal(false);
       setOcNopol('');
       setOcDriver('');
+      setOcDriverPhone('');
       setNotice(`Unit on-call ${autoNopol} (${ocUnitType}) ditambahkan.`);
       await onRefreshMaster();
     } catch (err: unknown) {
@@ -659,6 +670,16 @@ export const PlanningBoard: React.FC<PlanningBoardProps> = ({
                           <span aria-hidden="true">·</span>
                           <span>Minta: {order.unitCharge || 'Bebas'}</span>
                           <span aria-hidden="true">·</span>
+                          <span
+                            className={`font-mono ${
+                              order.deliveryDate && order.deliveryDate !== order.planDate
+                                ? 'text-blue-700 font-semibold'
+                                : ''
+                            }`}
+                          >
+                            Kirim: {order.deliveryDate || order.planDate}
+                          </span>
+                          <span aria-hidden="true">·</span>
                           <span>{order.remarks || 'Jam belum diatur'}</span>
                           {order.consoleGroup && (
                             <>
@@ -780,6 +801,14 @@ export const PlanningBoard: React.FC<PlanningBoardProps> = ({
                   const ritEntries = ritMap
                     ? Array.from(ritMap.entries()).sort((a, b) => a[0] - b[0])
                     : [];
+                  const flatUnitOrders = ritEntries.flatMap(([, list]) => list);
+                  const effectiveDriverName =
+                    flatUnitOrders.find((o) => o.driverName)?.driverName ||
+                    unit.driverName;
+                  const effectiveDriverPhone =
+                    flatUnitOrders.find((o) => o.driverPhone)?.driverPhone ||
+                    unit.driverPhone;
+                  const driverWaUrl = buildWhatsAppUrl(effectiveDriverPhone);
 
                   return (
                     <div
@@ -814,9 +843,21 @@ export const PlanningBoard: React.FC<PlanningBoardProps> = ({
                               {unit.minKoli ? ` · Min ${unit.minKoli} koli` : ''}
                             </span>
                           </div>
-                          <p className="text-xs text-slate-500 mt-0.5">
-                            Driver: {unit.driverName || '-'}
-                          </p>
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mt-0.5">
+                            <span>Driver: {effectiveDriverName || '-'}</span>
+                            {driverWaUrl && (
+                              <a
+                                href={driverWaUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                aria-label={`Chat WhatsApp driver ${unit.nopol}`}
+                                className="inline-flex items-center gap-1 font-mono text-emerald-700 hover:text-emerald-800 hover:underline font-medium"
+                              >
+                                <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                                WA: {effectiveDriverPhone}
+                              </a>
+                            )}
+                          </div>
                         </div>
 
                         {canEdit && selectedOrderForAssign && (
@@ -893,48 +934,90 @@ export const PlanningBoard: React.FC<PlanningBoardProps> = ({
                               )}
 
                               <div className="divide-y divide-slate-200">
-                                {tripOrders.map((o) => (
-                                  <div
-                                    key={o.id}
-                                    className="py-1.5 flex items-center justify-between gap-2 text-xs"
-                                  >
-                                    <div>
-                                      <span className="font-semibold text-slate-900">
-                                        {o.project}
-                                      </span>{' '}
-                                      <span className="text-slate-600">
-                                        · {o.pickup || '-'} → {o.destination}
-                                      </span>{' '}
-                                      <span className="font-mono tabular-nums font-medium text-slate-800">
-                                        ({o.colly} koli)
-                                      </span>
-                                      {o.consoleGroup && (
-                                        <span className="ml-1.5 text-blue-700 font-medium">
-                                          [{o.consoleGroup}]
-                                        </span>
-                                      )}
-                                      {o.remarks && (
-                                        <span className="ml-1.5 text-slate-500">
-                                          · {o.remarks}
-                                        </span>
+                                {tripOrders.map((o) => {
+                                  const effectiveDeliv = o.deliveryDate || o.planDate;
+                                  return (
+                                    <div
+                                      key={o.id}
+                                      className="py-1.5 flex items-center justify-between gap-2 text-xs"
+                                    >
+                                      <div className="space-y-0.5">
+                                        <div>
+                                          <span className="font-semibold text-slate-900">
+                                            {o.project}
+                                          </span>{' '}
+                                          <span className="text-slate-600">
+                                            · {o.pickup || '-'} → {o.destination}
+                                          </span>{' '}
+                                          <span className="font-mono tabular-nums font-medium text-slate-800">
+                                            ({o.colly} koli)
+                                          </span>
+                                          {o.consoleGroup && (
+                                            <span className="ml-1.5 text-blue-700 font-medium">
+                                              [{o.consoleGroup}]
+                                            </span>
+                                          )}
+                                          {o.remarks && (
+                                            <span className="ml-1.5 text-slate-500">
+                                              · {o.remarks}
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                                          <span>Tgl Kirim:</span>
+                                          {canEdit ? (
+                                            <input
+                                              type="date"
+                                              aria-label={`Tanggal kirim alokasi ${o.project} ${o.destination}`}
+                                              value={effectiveDeliv}
+                                              onChange={async (e) => {
+                                                const nextDeliv = e.target.value;
+                                                if (!nextDeliv) return;
+                                                try {
+                                                  await api.updateOrder(o.id, {
+                                                    deliveryDate: nextDeliv,
+                                                  });
+                                                  await onRefreshOrders();
+                                                } catch (err: unknown) {
+                                                  setError((err as Error).message);
+                                                }
+                                              }}
+                                              className={`px-1.5 py-0.5 text-[11px] font-mono border rounded ${
+                                                effectiveDeliv !== o.planDate
+                                                  ? 'border-blue-300 bg-blue-50 text-blue-800 font-semibold'
+                                                  : 'border-slate-200 bg-white text-slate-700'
+                                              }`}
+                                            />
+                                          ) : (
+                                            <span
+                                              className={`font-mono ${
+                                                effectiveDeliv !== o.planDate
+                                                  ? 'text-blue-700 font-semibold'
+                                                  : ''
+                                              }`}
+                                            >
+                                              {effectiveDeliv}
+                                            </span>
+                                          )}
+                                        </div>
+                                      </div>
+                                      {canEdit && (
+                                        <button
+                                          type="button"
+                                          onClick={async () => {
+                                            await api.unallocateOrder(o.id);
+                                            await onRefreshOrders();
+                                          }}
+                                          aria-label={`Lepas alokasi ${o.project} ${o.destination}`}
+                                          className="text-slate-500 hover:text-red-700 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                                        >
+                                          <Undo2 className="w-3.5 h-3.5" />
+                                          Lepas
+                                        </button>
                                       )}
                                     </div>
-                                    {canEdit && (
-                                      <button
-                                        type="button"
-                                        onClick={async () => {
-                                          await api.unallocateOrder(o.id);
-                                          await onRefreshOrders();
-                                        }}
-                                        aria-label={`Lepas alokasi ${o.project} ${o.destination}`}
-                                        className="text-slate-500 hover:text-red-700 inline-flex items-center gap-1 shrink-0 cursor-pointer"
-                                      >
-                                        <Undo2 className="w-3.5 h-3.5" />
-                                        Lepas
-                                      </button>
-                                    )}
-                                  </div>
-                                ))}
+                                  );
+                                })}
                               </div>
                             </div>
                           );
@@ -1019,9 +1102,21 @@ export const PlanningBoard: React.FC<PlanningBoardProps> = ({
                           {unit.allowAsGm ? ' / GM' : ''}
                           {unit.minKoli ? ` · Min ${unit.minKoli} koli` : ''}
                         </p>
-                        <p className="text-xs text-slate-500 mt-0.5">
-                          Driver: {unit.driverName || '-'}
-                        </p>
+                        <div className="text-xs text-slate-500 mt-0.5 space-y-0.5">
+                          <p>Driver: {unit.driverName || '-'}</p>
+                          {buildWhatsAppUrl(unit.driverPhone) && (
+                            <a
+                              href={buildWhatsAppUrl(unit.driverPhone) || '#'}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              aria-label={`Chat WhatsApp driver ${unit.nopol}`}
+                              className="inline-flex items-center gap-1 font-mono text-emerald-700 hover:text-emerald-800 hover:underline font-medium"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                              {unit.driverPhone}
+                            </a>
+                          )}
+                        </div>
                       </div>
 
                       {canEdit && selectedOrderForAssign && (
@@ -1102,6 +1197,7 @@ export const PlanningBoard: React.FC<PlanningBoardProps> = ({
                           : u.unitType
                       );
                       setAllocDriver(u.driverName);
+                      setAllocDriverPhone(u.driverPhone || '');
                       setAllocStatus(
                         u.isOnCall || u.vendorType === 'On-call'
                           ? 'On-call'
@@ -1206,6 +1302,23 @@ export const PlanningBoard: React.FC<PlanningBoardProps> = ({
               </div>
 
               <div>
+                <label
+                  htmlFor="alloc-delivery-date"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  Tanggal Kirim
+                </label>
+                <input
+                  id="alloc-delivery-date"
+                  type="date"
+                  required
+                  value={allocDeliveryDate}
+                  onChange={(e) => setAllocDeliveryDate(e.target.value)}
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
+                />
+              </div>
+
+              <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
                   Driver
                 </label>
@@ -1213,6 +1326,23 @@ export const PlanningBoard: React.FC<PlanningBoardProps> = ({
                   value={allocDriver}
                   onChange={(e) => setAllocDriver(e.target.value)}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="alloc-driver-phone"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  No. HP / WA Driver
+                </label>
+                <input
+                  id="alloc-driver-phone"
+                  type="tel"
+                  value={allocDriverPhone}
+                  onChange={(e) => setAllocDriverPhone(e.target.value)}
+                  placeholder="08123456789"
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
                 />
               </div>
             </div>
@@ -1446,6 +1576,22 @@ export const PlanningBoard: React.FC<PlanningBoardProps> = ({
                 value={ocDriver}
                 onChange={(e) => setOcDriver(e.target.value)}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="oc-driver-phone"
+                className="block text-xs font-medium text-slate-700 mb-1"
+              >
+                No. HP / WA Driver (opsional)
+              </label>
+              <input
+                id="oc-driver-phone"
+                type="tel"
+                value={ocDriverPhone}
+                onChange={(e) => setOcDriverPhone(e.target.value)}
+                placeholder="08123456789"
+                className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
               />
             </div>
             <div className="flex justify-end gap-2">

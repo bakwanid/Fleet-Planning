@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import {
   aggregateProjectPieData,
   buildDuplicateKey,
+  buildWhatsAppUrl,
   checkCustomerRules,
   checkUnitRitConflict,
+  computeCopiedDeliveryDate,
   DEFAULT_EXCEL_COLUMN_MAP,
   extractConsoleGroup,
   formatWhatsAppSummary,
@@ -12,6 +14,7 @@ import {
   getMonthStartIsoDate,
   getTodayLocalIsoDate,
   normalizeNopol,
+  normalizePhoneForWhatsApp,
   normalizeUnitType,
   normalizeVendor,
   parseExcelRows,
@@ -122,6 +125,7 @@ test('suggestUnitForOrder prioritizes available contract units then on-call', ()
       id: 1,
       nopol: 'B9734TXS',
       driverName: 'Budi',
+      driverPhone: '081234567890',
       vendorId: 1,
       vendorName: 'Aulia',
       vendorType: 'Kontrak',
@@ -136,6 +140,7 @@ test('suggestUnitForOrder prioritizes available contract units then on-call', ()
       id: 2,
       nopol: 'B9273TCD',
       driverName: 'Andi',
+      driverPhone: '',
       vendorId: 2,
       vendorName: 'Primex',
       vendorType: 'Kontrak',
@@ -150,6 +155,7 @@ test('suggestUnitForOrder prioritizes available contract units then on-call', ()
       id: 3,
       nopol: 'B9999ONC',
       driverName: 'OnCall',
+      driverPhone: '',
       vendorId: 4,
       vendorName: 'NTA',
       vendorType: 'On-call',
@@ -232,11 +238,12 @@ test('parseExcelRows normalizes values, catches problems and duplicates', () => 
   assert.equal(problemRows[0].isDuplicate, true);
 });
 
-test('formatWhatsAppSummary produces readable Indonesian summary', () => {
+test('formatWhatsAppSummary produces readable Indonesian summary with driver WA & deliveryDate', () => {
   const sampleOrders: FleetOrder[] = [
     {
       id: 1,
       planDate: '2026-11-17',
+      deliveryDate: '2026-11-18',
       week: 'W46',
       project: 'NIKE',
       pickup: 'F14',
@@ -251,6 +258,7 @@ test('formatWhatsAppSummary produces readable Indonesian summary', () => {
       remarks: 'Jam 08:00',
       vendorName: 'Aulia',
       driverName: 'Surya',
+      driverPhone: '0812-3456-7890',
       nopol: 'B9734TXS',
       status: 'Contract',
       rit: 1,
@@ -268,6 +276,8 @@ test('formatWhatsAppSummary produces readable Indonesian summary', () => {
   assert.match(summary, /FLEET PLANNING HARIAN/);
   assert.match(summary, /B9734TXS/);
   assert.match(summary, /Bandung/);
+  assert.match(summary, /https:\/\/wa\.me\/6281234567890/);
+  assert.match(summary, /Kirim: 2026-11-18/);
 });
 
 test('aggregateProjectPieData sums allocated qty per project and excludes unallocated orders', () => {
@@ -294,4 +304,19 @@ test('date helpers return local calendar dates, shifts, and month bounds without
   assert.equal(getMonthStartIsoDate('2026-11-20'), '2026-11-01');
   assert.equal(getMonthEndIsoDate('2026-11-20'), '2026-11-30');
   assert.equal(getMonthEndIsoDate('2024-02-10'), '2024-02-29'); // leap year
+});
+
+test('normalizePhoneForWhatsApp and buildWhatsAppUrl format Indonesian phone numbers cleanly', () => {
+  assert.equal(normalizePhoneForWhatsApp('0812-3456-7890'), '6281234567890');
+  assert.equal(normalizePhoneForWhatsApp('+62 813 9988 7766'), '6281399887766');
+  assert.equal(normalizePhoneForWhatsApp('8123456789'), '628123456789');
+  assert.equal(normalizePhoneForWhatsApp('123'), '');
+  assert.equal(buildWhatsAppUrl('0812-3456-7890'), 'https://wa.me/6281234567890');
+  assert.equal(buildWhatsAppUrl(''), null);
+});
+
+test('computeCopiedDeliveryDate preserves offset or defaults to targetPlanDate', () => {
+  assert.equal(computeCopiedDeliveryDate('2026-12-03', '2026-12-03', '2026-12-04'), '2026-12-04');
+  assert.equal(computeCopiedDeliveryDate('2026-12-03', '2026-12-04', '2026-12-05'), '2026-12-06');
+  assert.equal(computeCopiedDeliveryDate('2026-12-03', '', '2026-12-04'), '2026-12-04');
 });

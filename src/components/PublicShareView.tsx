@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Copy, Check, Truck } from 'lucide-react';
+import { Copy, Check, Truck, MessageCircle } from 'lucide-react';
 import { api } from '../lib/api';
-import { formatWhatsAppSummary } from '../lib/fleetRules';
+import { buildWhatsAppUrl, formatWhatsAppSummary } from '../lib/fleetRules';
 import type { FleetOrder } from '../types/fleet';
 
 interface PublicShareViewProps {
@@ -78,7 +78,7 @@ export const PublicShareView: React.FC<PublicShareViewProps> = ({ token }) => {
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <header className="bg-white border-b border-slate-200 px-4 sm:px-8 py-4">
-        <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-4">
+        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-lg bg-blue-700 text-white flex items-center justify-center">
               <Truck className="w-5 h-5" />
@@ -104,7 +104,7 @@ export const PublicShareView: React.FC<PublicShareViewProps> = ({ token }) => {
         </div>
       </header>
 
-      <main className="max-w-6xl mx-auto p-4 sm:p-8">
+      <main className="max-w-7xl mx-auto p-4 sm:p-8">
         {orders.length === 0 ? (
           <div className="bg-white border border-slate-200 rounded-lg p-8 text-center text-sm text-slate-500">
             Belum ada unit yang dialokasikan untuk tanggal {planDate}.
@@ -115,18 +115,19 @@ export const PublicShareView: React.FC<PublicShareViewProps> = ({ token }) => {
               <table className="w-full text-left border-collapse text-xs sm:text-sm">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-medium">
-                    <th className="py-3 px-4">Rit</th>
-                    <th className="py-3 px-4">Jam Muat</th>
-                    <th className="py-3 px-4">Nopol</th>
-                    <th className="py-3 px-4">Unit</th>
-                    <th className="py-3 px-4">Driver</th>
-                    <th className="py-3 px-4">Vendor</th>
-                    <th className="py-3 px-4">Project</th>
-                    <th className="py-3 px-4">Pickup</th>
-                    <th className="py-3 px-4">Tujuan</th>
-                    <th className="py-3 px-4 text-right">Koli</th>
-                    <th className="py-3 px-4">Status</th>
-                    <th className="py-3 px-4">Catatan</th>
+                    <th className="py-3 px-3 whitespace-nowrap">Tgl Kirim</th>
+                    <th className="py-3 px-3 whitespace-nowrap">Rit</th>
+                    <th className="py-3 px-3 whitespace-nowrap">Jam Muat</th>
+                    <th className="py-3 px-3 whitespace-nowrap">Nopol</th>
+                    <th className="py-3 px-3 whitespace-nowrap">Unit</th>
+                    <th className="py-3 px-3 whitespace-nowrap">Driver</th>
+                    <th className="py-3 px-3 whitespace-nowrap">Vendor</th>
+                    <th className="py-3 px-3 whitespace-nowrap">Project</th>
+                    <th className="py-3 px-3 whitespace-nowrap">Pickup</th>
+                    <th className="py-3 px-3 whitespace-nowrap">Tujuan</th>
+                    <th className="py-3 px-3 text-right whitespace-nowrap">Koli</th>
+                    <th className="py-3 px-3 whitespace-nowrap">Status</th>
+                    <th className="py-3 px-3 whitespace-nowrap">Catatan</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
@@ -138,38 +139,59 @@ export const PublicShareView: React.FC<PublicShareViewProps> = ({ token }) => {
                           .filter(Boolean)
                       )
                     );
+                    const waUrl = buildWhatsAppUrl(o.driverPhone);
                     return (
                       <tr key={o.id} className="hover:bg-slate-50">
-                        <td className="py-2.5 px-4 font-mono tabular-nums font-medium whitespace-nowrap">
+                        <td className="py-2.5 px-3 font-mono tabular-nums whitespace-nowrap">
+                          {o.deliveryDate || o.planDate}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono tabular-nums font-medium whitespace-nowrap">
                           Rit {o.rit}
                         </td>
-                        <td className="py-2.5 px-4 tabular-nums whitespace-nowrap">
+                        <td className="py-2.5 px-3 tabular-nums whitespace-nowrap">
                           {o.remarks || '-'}
                         </td>
-                        <td className="py-2.5 px-4 font-mono font-semibold text-slate-900 whitespace-nowrap">
+                        <td className="py-2.5 px-3 font-mono font-semibold text-slate-900 whitespace-nowrap">
                           {o.nopol || '-'}
                         </td>
-                        <td className="py-2.5 px-4 whitespace-nowrap">
+                        <td className="py-2.5 px-3 whitespace-nowrap">
                           {o.actualUnit || o.unitCharge || '-'}
                         </td>
-                        <td className="py-2.5 px-4 whitespace-nowrap">
-                          {o.driverName || '-'}
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <div>{o.driverName || '-'}</div>
+                          {o.driverPhone && (
+                            waUrl ? (
+                              <a
+                                href={waUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-[11px] font-mono text-emerald-700 hover:text-emerald-900 hover:underline mt-0.5"
+                              >
+                                <MessageCircle className="w-3 h-3 shrink-0" />
+                                {o.driverPhone}
+                              </a>
+                            ) : (
+                              <span className="text-[11px] font-mono text-slate-500">
+                                {o.driverPhone}
+                              </span>
+                            )
+                          )}
                         </td>
-                        <td className="py-2.5 px-4 whitespace-nowrap">
+                        <td className="py-2.5 px-3 whitespace-nowrap">
                           {o.vendorName || '-'}
                         </td>
-                        <td className="py-2.5 px-4 font-medium whitespace-nowrap">
+                        <td className="py-2.5 px-3 font-medium whitespace-nowrap">
                           {o.project}
                         </td>
-                        <td className="py-2.5 px-4 whitespace-nowrap">
+                        <td className="py-2.5 px-3 whitespace-nowrap">
                           {o.pickup || '-'}
                         </td>
-                        <td className="py-2.5 px-4">{o.destination}</td>
-                        <td className="py-2.5 px-4 text-right font-mono tabular-nums font-medium">
+                        <td className="py-2.5 px-3">{o.destination}</td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums font-medium">
                           {o.colly}
                         </td>
-                        <td className="py-2.5 px-4 whitespace-nowrap">{o.status}</td>
-                        <td className="py-2.5 px-4 text-slate-600">
+                        <td className="py-2.5 px-3 whitespace-nowrap">{o.status}</td>
+                        <td className="py-2.5 px-3 text-slate-600">
                           {noteParts.join(' · ') || '-'}
                         </td>
                       </tr>

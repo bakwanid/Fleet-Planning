@@ -1,7 +1,9 @@
 import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import type { FleetOrder } from '../types/fleet';
+import { buildWhatsAppUrl, getTodayLocalIsoDate } from './fleetRules';
+import { buildMasterTemplateSheets } from './masterTemplate';
+import type { FleetOrder, MasterDataBundle } from '../types/fleet';
 
 function sortOrdersForExport(orders: FleetOrder[]): FleetOrder[] {
   return [...orders].sort((a, b) => {
@@ -16,12 +18,15 @@ function sortOrdersForExport(orders: FleetOrder[]): FleetOrder[] {
 export function exportPlanningToExcel(planDate: string, orders: FleetOrder[]): void {
   const sorted = sortOrdersForExport(orders);
   const rows = sorted.map((o) => ({
-    Tanggal: o.planDate,
+    'Tanggal Plan': o.planDate,
+    'Tanggal Kirim': o.deliveryDate || o.planDate,
     Rit: o.rit,
     'Jam Muat': o.remarks || '-',
     Unit: o.actualUnit || o.unitCharge || '-',
     Nopol: o.nopol || 'BELUM ALOKASI',
     Driver: o.driverName || '-',
+    'No. HP Driver': o.driverPhone || '-',
+    'Link WA Driver': buildWhatsAppUrl(o.driverPhone) || '-',
     Vendor: o.vendorName || '-',
     Project: o.project,
     Pickup: o.pickup || '-',
@@ -64,16 +69,18 @@ export function exportPlanningToPdf(planDate: string, orders: FleetOrder[]): voi
 
   autoTable(doc, {
     startY: 26,
-    styles: { fontSize: 7.5, cellPadding: 2 },
+    styles: { fontSize: 7, cellPadding: 1.8 },
     headStyles: { fillColor: [15, 23, 42] },
     head: [
       [
-        'Tanggal',
+        'Tgl Plan',
+        'Tgl Kirim',
         'Rit',
         'Jam Muat',
         'Unit',
         'Nopol',
         'Driver',
+        'No. HP Driver',
         'Vendor',
         'Project',
         'Pickup',
@@ -85,11 +92,13 @@ export function exportPlanningToPdf(planDate: string, orders: FleetOrder[]): voi
     ],
     body: sorted.map((o) => [
       o.planDate,
+      o.deliveryDate || o.planDate,
       String(o.rit),
       o.remarks || '-',
       o.actualUnit || o.unitCharge || '-',
       o.nopol || 'BELUM ALOKASI',
       o.driverName || '-',
+      o.driverPhone || '-',
       o.vendorName || '-',
       o.project,
       o.pickup || '-',
@@ -119,6 +128,7 @@ export function downloadSampleExcelTemplate(planDate: string): void {
   const sampleRows = [
     {
       DATE: planDate,
+      'DELIVERY DATE': planDate,
       WEEK: 'W47',
       PROJECT: 'NIKE',
       PICKUP: 'F14',
@@ -133,6 +143,7 @@ export function downloadSampleExcelTemplate(planDate: string): void {
       REMARKS: 'Jam 08:00',
       Allocation: 'AB CARGO',
       DRIVER: '',
+      'NO HP DRIVER': '081234567890',
       NOPOL: '',
       STATUS: 'CONTRACT RIT 2',
       PIC: 'Planner',
@@ -141,6 +152,7 @@ export function downloadSampleExcelTemplate(planDate: string): void {
     },
     {
       DATE: planDate,
+      'DELIVERY DATE': planDate,
       WEEK: 'W47',
       PROJECT: 'MAA',
       PICKUP: 'CELLA',
@@ -155,6 +167,7 @@ export function downloadSampleExcelTemplate(planDate: string): void {
       REMARKS: 'Jam 09:00',
       Allocation: 'Aulia',
       DRIVER: '',
+      'NO HP DRIVER': '',
       NOPOL: '',
       STATUS: 'Contract',
       PIC: 'Planner',
@@ -166,4 +179,25 @@ export function downloadSampleExcelTemplate(planDate: string): void {
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Data Plan All');
   XLSX.writeFile(wb, `Template-Data-Plan-All-${planDate}.xlsx`);
+}
+
+export function downloadMasterDataTemplate(
+  mode: 'blank' | 'current',
+  master?: MasterDataBundle
+): void {
+  const sheets = buildMasterTemplateSheets(mode, master);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sheets.unitTypes), 'Tipe Unit');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sheets.vendors), 'Vendor');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sheets.units), 'Unit Armada');
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet(sheets.customers),
+    'Aturan Customer'
+  );
+  const fileName =
+    mode === 'current'
+      ? `Master-Data-Armada-${getTodayLocalIsoDate()}.xlsx`
+      : 'Template-Master-Data-Armada.xlsx';
+  XLSX.writeFile(wb, fileName);
 }

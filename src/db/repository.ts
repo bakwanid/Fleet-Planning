@@ -15,6 +15,7 @@ import {
 import {
   aggregateProjectPieData,
   buildDuplicateKey,
+  computeCopiedDeliveryDate,
   extractConsoleGroup,
   normalizeNopol,
   normalizeUnitType,
@@ -87,6 +88,7 @@ export async function getMasterDataBundle(): Promise<MasterDataBundle> {
           id: u.id,
           nopol: u.nopol,
           driverName: u.driverName,
+          driverPhone: u.driverPhone || '',
           vendorId: u.vendorId,
           vendorName: ven?.name || '',
           vendorType: (ven?.type as 'Kontrak' | 'On-call') || 'Kontrak',
@@ -295,6 +297,7 @@ export async function upsertUnit(
         .set({
           nopol: cleanNopol,
           driverName: data.driverName.trim(),
+          driverPhone: (data.driverPhone || '').trim(),
           vendorId: data.vendorId,
           unitType: cleanType,
           status: data.status,
@@ -307,6 +310,7 @@ export async function upsertUnit(
         .returning();
       return {
         ...updated[0],
+        driverPhone: updated[0].driverPhone || '',
         status: updated[0].status as 'aktif' | 'maintenance',
       };
     }
@@ -316,6 +320,7 @@ export async function upsertUnit(
       .values({
         nopol: cleanNopol,
         driverName: data.driverName.trim(),
+        driverPhone: (data.driverPhone || '').trim(),
         vendorId: data.vendorId,
         unitType: cleanType,
         status: data.status || 'aktif',
@@ -327,6 +332,7 @@ export async function upsertUnit(
       .returning();
     return {
       ...inserted[0],
+      driverPhone: inserted[0].driverPhone || '',
       status: inserted[0].status as 'aktif' | 'maintenance',
     };
   } catch (error) {
@@ -440,6 +446,247 @@ export async function saveImportTemplate(
   }
 }
 
+export interface BulkMasterTemplatePayload {
+  unitTypes?: Array<{
+    code: string;
+    description?: string;
+    defaultMinKoli?: number | null;
+    aliases?: string[];
+  }>;
+  vendors?: Array<{
+    name: string;
+    type?: 'Kontrak' | 'On-call';
+    isActive?: boolean;
+    notes?: string;
+    aliases?: string[];
+  }>;
+  units?: Array<{
+    nopol: string;
+    vendorName: string;
+    unitType: string;
+    driverName?: string;
+    driverPhone?: string;
+    minKoli?: number | null;
+    allowAsGm?: boolean;
+    isOnCall?: boolean;
+    status?: 'aktif' | 'maintenance';
+    notes?: string;
+  }>;
+  customers?: Array<{
+    name: string;
+    defaultPickup?: string;
+    routes?: string[];
+    allowedUnitTypes?: string[];
+    forbiddenUnitTypes?: string[];
+    priorityVendor?: string;
+    defaultLoadingTime?: string;
+    notes?: string;
+  }>;
+}
+
+export async function importMasterDataFromTemplate(
+  payload: BulkMasterTemplatePayload
+): Promise<{
+  unitTypesSaved: number;
+  vendorsSaved: number;
+  unitsSaved: number;
+  customersSaved: number;
+}> {
+  try {
+    return await db.transaction(async (tx) => {
+      let unitTypesSaved = 0;
+      let vendorsSaved = 0;
+      let unitsSaved = 0;
+      let customersSaved = 0;
+
+      // 1. Upsert unitTypes + aliases
+      for (const ut of payload.unitTypes ?? []) {
+        const cleanCode = ut.code.trim().toUpperCase();
+        if (!cleanCode) continue;
+        await tx
+          .insert(unitTypes)
+          .values({
+            code: cleanCode,
+            description: (ut.description ?? '').trim(),
+            defaultMinKoli: ut.defaultMinKoli ?? null,
+          })
+          .onConflictDoUpdate({
+            target: unitTypes.code,
+            set: {
+              description: (ut.description ?? '').trim(),
+              defaultMinKoli: ut.defaultMinKoli ?? null,
+            },
+          });
+        unitTypesSaved++;
+
+        for (const alias of ut.aliases ?? []) {
+          const cleanAlias = alias.trim().toUpperCase();
+          if (!cleanAlias) continue;
+          await tx
+            .insert(unitTypeAliases)
+            .values({ alias: cleanAlias, unitTypeCode: cleanCode })
+            .onConflictDoUpdate({
+              target: unitTypeAliases.alias,
+              set: { unitTypeCode: cleanCode },
+            });
+        }
+      }
+
+      // 2. Upsert vendors + aliases
+      const existingVendors = await tx.select().from(vendors);
+      const vendorByLowerName = new Map(
+        existingVendors.map((v) => [v.name.trim().toLowerCase(), v])
+      );
+
+      for (const v of payload.vendors ?? []) {
+        const cleanName = v.name.trim();
+        if (!cleanName) continue;
+        const typeVal = v.type === 'On-call' ? 'On-call' : 'Kontrak';
+        const isActiveVal = v.isActive !== false;
+        const notesVal = (v.notes ?? '').trim();
+
+        const existing = vendorByLowerName.get(cleanName.toLowerCase());
+        let savedVendorId: number;
+        if (existing) {
+          const updated = await tx
+            .update(vendors)
+            .set({
+              type: typeVal,
+              isActive: isActiveVal,
+              notes: notesVal,
+            })
+            .where(eq(vendors.id, existing.id))
+            .returning();
+          savedVendorId = updated[0].id;
+        } else {
+          const inserted = await tx
+            .insert(vendors)
+            .values({
+              name: cleanName,
+              type: typeVal,
+              isActive: isActiveVal,
+              notes: notesVal,
+            })
+            .onConflictDoUpdate({
+              target: vendors.name,
+              set: {
+                type: typeVal,
+                isActive: isActiveVal,
+                notes: notesVal,
+              },
+            })
+            .returning();
+          savedVendorId = inserted[0].id;
+          vendorByLowerName.set(cleanName.toLowerCase(), inserted[0]);
+        }
+        vendorsSaved++;
+
+        for (const alias of v.aliases ?? []) {
+          const cleanAlias = alias.trim().toUpperCase();
+          if (!cleanAlias) continue;
+          await tx
+            .insert(vendorAliases)
+            .values({ alias: cleanAlias, vendorId: savedVendorId })
+            .onConflictDoUpdate({
+              target: vendorAliases.alias,
+              set: { vendorId: savedVendorId },
+            });
+        }
+      }
+
+      // Refresh vendor aliases & unitType aliases for unit resolution
+      const [allVendors, allVendorAliases, allTypeAliases] = await Promise.all([
+        tx.select().from(vendors),
+        tx.select().from(vendorAliases),
+        tx.select().from(unitTypeAliases),
+      ]);
+      const finalVendorMap = new Map(
+        allVendors.map((v) => [v.name.trim().toLowerCase(), v])
+      );
+      const aliasToVendorId = new Map(
+        allVendorAliases.map((a) => [a.alias.trim().toUpperCase(), a.vendorId])
+      );
+
+      // 3. Upsert units by nopol
+      for (const u of payload.units ?? []) {
+        const cleanNopol = normalizeNopol(u.nopol);
+        if (!cleanNopol) continue;
+
+        const rawVendorKey = u.vendorName.trim();
+        const resolvedVendorId =
+          finalVendorMap.get(rawVendorKey.toLowerCase())?.id ??
+          aliasToVendorId.get(rawVendorKey.toUpperCase());
+        if (!resolvedVendorId) {
+          throw new Error(
+            `Vendor "${u.vendorName}" untuk unit ${cleanNopol} tidak ditemukan.`
+          );
+        }
+
+        const cleanType = normalizeUnitType(u.unitType, allTypeAliases);
+        const unitValues = {
+          nopol: cleanNopol,
+          driverName: (u.driverName ?? '').trim(),
+          driverPhone: (u.driverPhone ?? '').trim(),
+          vendorId: resolvedVendorId,
+          unitType: cleanType,
+          status: u.status === 'maintenance' ? 'maintenance' : 'aktif',
+          minKoli: u.minKoli ?? null,
+          allowAsGm: Boolean(u.allowAsGm),
+          isOnCall: Boolean(u.isOnCall),
+          notes: (u.notes ?? '').trim(),
+        };
+
+        await tx
+          .insert(units)
+          .values(unitValues)
+          .onConflictDoUpdate({
+            target: units.nopol,
+            set: unitValues,
+          });
+        unitsSaved++;
+      }
+
+      // 4. Upsert customers by uppercase name
+      for (const c of payload.customers ?? []) {
+        const cleanName = c.name.trim().toUpperCase();
+        if (!cleanName) continue;
+        const custValues = {
+          name: cleanName,
+          defaultPickup: (c.defaultPickup ?? '').trim(),
+          routes: c.routes ?? [],
+          allowedUnitTypes: (c.allowedUnitTypes ?? []).map((x) =>
+            normalizeUnitType(x, allTypeAliases)
+          ),
+          forbiddenUnitTypes: (c.forbiddenUnitTypes ?? []).map((x) =>
+            normalizeUnitType(x, allTypeAliases)
+          ),
+          priorityVendor: (c.priorityVendor ?? '').trim(),
+          defaultLoadingTime: (c.defaultLoadingTime ?? '').trim(),
+          notes: (c.notes ?? '').trim(),
+        };
+        await tx
+          .insert(customers)
+          .values(custValues)
+          .onConflictDoUpdate({
+            target: customers.name,
+            set: custValues,
+          });
+        customersSaved++;
+      }
+
+      return { unitTypesSaved, vendorsSaved, unitsSaved, customersSaved };
+    });
+  } catch (error) {
+    console.error('Database error in importMasterDataFromTemplate:', error);
+    throw new Error(
+      error instanceof Error && error.message.includes('tidak ditemukan')
+        ? error.message
+        : 'Gagal mengimpor template master data.',
+      { cause: error }
+    );
+  }
+}
+
 export async function getOrders(filters?: {
   planDate?: string;
   startDate?: string;
@@ -472,6 +719,8 @@ export async function getOrders(filters?: {
     }
     return rows.map((r) => ({
       ...r,
+      deliveryDate: r.deliveryDate || r.planDate,
+      driverPhone: r.driverPhone || '',
       status: r.status as TripStatus,
     }));
   } catch (error) {
@@ -497,9 +746,13 @@ export async function createSingleOrder(
   try {
     const cleanNopol = normalizeNopol(input.nopol);
     let allocatedUnitId: number | null = input.allocatedUnitId ?? null;
-    if (!allocatedUnitId && cleanNopol) {
+    let matchedUnitDriverPhone = '';
+    if (cleanNopol) {
       const matched = await db.select().from(units).where(eq(units.nopol, cleanNopol));
-      if (matched[0]) allocatedUnitId = matched[0].id;
+      if (matched[0]) {
+        if (!allocatedUnitId) allocatedUnitId = matched[0].id;
+        matchedUnitDriverPhone = matched[0].driverPhone || '';
+      }
     }
 
     const consoleGroup = input.consoleGroup || extractConsoleGroup(input.noted);
@@ -510,11 +763,13 @@ export async function createSingleOrder(
       input.destination,
       cleanNopol
     );
+    const deliveryDate = (input.deliveryDate || input.planDate).trim();
 
     const inserted = await db
       .insert(orders)
       .values({
         planDate: input.planDate,
+        deliveryDate,
         week: input.week || '',
         project: input.project.trim().toUpperCase(),
         pickup: (input.pickup || '').trim(),
@@ -529,6 +784,7 @@ export async function createSingleOrder(
         remarks: (input.remarks || '').trim(),
         vendorName: (input.vendorName || '').trim(),
         driverName: (input.driverName || '').trim(),
+        driverPhone: (input.driverPhone || matchedUnitDriverPhone || '').trim(),
         nopol: cleanNopol,
         status: input.status || 'Contract',
         rit: Math.max(1, Number(input.rit) || 1),
@@ -545,6 +801,8 @@ export async function createSingleOrder(
 
     return {
       ...inserted[0],
+      deliveryDate: inserted[0].deliveryDate || inserted[0].planDate,
+      driverPhone: inserted[0].driverPhone || '',
       status: inserted[0].status as TripStatus,
     };
   } catch (error) {
@@ -583,6 +841,7 @@ export async function bulkImportOrders(
 
       toInsert.push({
         planDate: r.planDate,
+        deliveryDate: (r.deliveryDate || r.planDate).trim(),
         week: r.week || '',
         project: r.project.trim().toUpperCase(),
         pickup: (r.pickup || '').trim(),
@@ -597,6 +856,7 @@ export async function bulkImportOrders(
         remarks: (r.remarks || '').trim(),
         vendorName: (r.vendorName || '').trim(),
         driverName: (r.driverName || matchedUnit?.driverName || '').trim(),
+        driverPhone: (r.driverPhone || matchedUnit?.driverPhone || '').trim(),
         nopol: cleanNopol,
         status: r.status || 'Contract',
         rit: Math.max(1, Number(r.rit) || 1),
@@ -626,11 +886,13 @@ export async function allocateOrder(params: {
   orderId: number;
   unitId: number;
   rit: number;
+  deliveryDate?: string;
   actualUnit?: string;
   status?: TripStatus;
   consoleGroup?: string;
   remarks?: string;
   driverName?: string;
+  driverPhone?: string;
   minKoliOverrideReason?: string;
 }): Promise<FleetOrder> {
   try {
@@ -664,12 +926,24 @@ export async function allocateOrder(params: {
       unit.nopol
     );
 
+    const resolvedDeliveryDate =
+      params.deliveryDate !== undefined
+        ? (params.deliveryDate.trim() || existingOrder.deliveryDate || existingOrder.planDate)
+        : existingOrder.deliveryDate || existingOrder.planDate;
+
+    const resolvedDriverPhone =
+      params.driverPhone !== undefined
+        ? params.driverPhone.trim()
+        : unit.driverPhone || existingOrder.driverPhone || '';
+
     const updated = await db
       .update(orders)
       .set({
         allocatedUnitId: unit.id,
         nopol: unit.nopol,
+        deliveryDate: resolvedDeliveryDate,
         driverName: (params.driverName ?? unit.driverName).trim(),
+        driverPhone: resolvedDriverPhone,
         vendorName: vendor?.name || '',
         actualUnit,
         qtyAllocated: existingOrder.colly,
@@ -702,6 +976,8 @@ export async function allocateOrder(params: {
 
     return {
       ...updated[0],
+      deliveryDate: updated[0].deliveryDate || updated[0].planDate,
+      driverPhone: updated[0].driverPhone || '',
       status: updated[0].status as TripStatus,
     };
   } catch (error) {
@@ -729,6 +1005,7 @@ export async function unallocateOrder(orderId: number): Promise<FleetOrder> {
         allocatedUnitId: null,
         nopol: '',
         driverName: '',
+        driverPhone: '',
         vendorName: '',
         actualUnit: '',
         qtyAllocated: 0,
@@ -740,6 +1017,8 @@ export async function unallocateOrder(orderId: number): Promise<FleetOrder> {
 
     return {
       ...updated[0],
+      deliveryDate: updated[0].deliveryDate || updated[0].planDate,
+      driverPhone: updated[0].driverPhone || '',
       status: updated[0].status as TripStatus,
     };
   } catch (error) {
@@ -760,10 +1039,16 @@ export async function updateOrderFields(
     const updated = await db
       .update(orders)
       .set({
+        deliveryDate:
+          patch.deliveryDate !== undefined
+            ? patch.deliveryDate.trim() || curr.planDate
+            : curr.deliveryDate,
         colly: patch.colly !== undefined ? Math.max(0, Number(patch.colly)) : curr.colly,
         rit: patch.rit !== undefined ? Math.max(1, Number(patch.rit)) : curr.rit,
         remarks: patch.remarks !== undefined ? patch.remarks : curr.remarks,
         noted: patch.noted !== undefined ? patch.noted : curr.noted,
+        driverName: patch.driverName !== undefined ? patch.driverName.trim() : curr.driverName,
+        driverPhone: patch.driverPhone !== undefined ? patch.driverPhone.trim() : curr.driverPhone,
         consoleGroup:
           patch.consoleGroup !== undefined ? patch.consoleGroup : curr.consoleGroup,
         status: patch.status !== undefined ? patch.status : curr.status,
@@ -778,6 +1063,8 @@ export async function updateOrderFields(
 
     return {
       ...updated[0],
+      deliveryDate: updated[0].deliveryDate || updated[0].planDate,
+      driverPhone: updated[0].driverPhone || '',
       status: updated[0].status as TripStatus,
     };
   } catch (error) {
@@ -830,6 +1117,7 @@ export async function copyPlanFromDate(
 
       toInsert.push({
         planDate: targetDate,
+        deliveryDate: computeCopiedDeliveryDate(s.planDate, s.deliveryDate, targetDate),
         week: s.week,
         project: s.project,
         pickup: s.pickup,
@@ -844,6 +1132,7 @@ export async function copyPlanFromDate(
         remarks: s.remarks,
         vendorName: s.vendorName,
         driverName: s.driverName,
+        driverPhone: s.driverPhone || '',
         nopol: s.nopol,
         status: s.status,
         rit: s.rit,

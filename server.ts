@@ -23,6 +23,7 @@ import {
   getDashboardSummary,
   getExistingDuplicateKeys,
   getMasterDataBundle,
+  importMasterDataFromTemplate,
   getOrders,
   getSharePlanByToken,
   saveImportTemplate,
@@ -398,6 +399,7 @@ app.post(
         id: body.id ? Number(body.id) : undefined,
         nopol: body.nopol,
         driverName: body.driverName ?? '',
+        driverPhone: body.driverPhone ?? '',
         vendorId: Number(body.vendorId),
         unitType: body.unitType,
         status: body.status === 'maintenance' ? 'maintenance' : 'aktif',
@@ -487,6 +489,26 @@ app.delete(
 );
 
 app.post(
+  '/api/master/import-bulk',
+  requireAuth,
+  requireRole('admin', 'planner'),
+  async (req, res) => {
+    try {
+      const body = req.body ?? {};
+      const result = await importMasterDataFromTemplate({
+        unitTypes: Array.isArray(body.unitTypes) ? body.unitTypes : [],
+        vendors: Array.isArray(body.vendors) ? body.vendors : [],
+        units: Array.isArray(body.units) ? body.units : [],
+        customers: Array.isArray(body.customers) ? body.customers : [],
+      });
+      res.json(result);
+    } catch (error: unknown) {
+      res.status(400).json({ error: (error as Error).message });
+    }
+  }
+);
+
+app.post(
   '/api/master/import-templates',
   requireAuth,
   requireRole('admin', 'planner'),
@@ -555,8 +577,18 @@ app.post('/api/orders/import', requireAuth, requireRole('admin', 'planner'), asy
 app.post('/api/orders/:id/allocate', requireAuth, requireRole('admin', 'planner'), async (req, res) => {
   try {
     const orderId = Number(req.params.id);
-    const { unitId, rit, actualUnit, status, consoleGroup, remarks, driverName, minKoliOverrideReason } =
-      req.body ?? {};
+    const {
+      unitId,
+      rit,
+      deliveryDate,
+      actualUnit,
+      status,
+      consoleGroup,
+      remarks,
+      driverName,
+      driverPhone,
+      minKoliOverrideReason,
+    } = req.body ?? {};
     if (!unitId) {
       return res.status(400).json({ error: 'Unit armada wajib dipilih.' });
     }
@@ -580,11 +612,13 @@ app.post('/api/orders/:id/allocate', requireAuth, requireRole('admin', 'planner'
       orderId,
       unitId: Number(unitId),
       rit: Math.max(1, Number(rit) || 1),
+      deliveryDate,
       actualUnit,
       status,
       consoleGroup,
       remarks,
       driverName,
+      driverPhone,
       minKoliOverrideReason,
     });
     res.json(updated);

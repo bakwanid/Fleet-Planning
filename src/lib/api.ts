@@ -188,6 +188,21 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ customerName, sheetName, columnMap }),
     }),
+  importMasterBulk: (payload: {
+    unitTypes?: unknown[];
+    vendors?: unknown[];
+    units?: unknown[];
+    customers?: unknown[];
+  }) =>
+    apiFetch<{
+      unitTypesSaved: number;
+      vendorsSaved: number;
+      unitsSaved: number;
+      customersSaved: number;
+    }>('/api/master/import-bulk', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   getOrders: (params: { planDate?: string; startDate?: string; endDate?: string }) => {
     const qs = new URLSearchParams();
@@ -214,6 +229,7 @@ export const api = {
     orderId: number,
     payload: {
       planDate: string;
+      deliveryDate?: string;
       unitId: number;
       rit: number;
       actualUnit?: string;
@@ -221,6 +237,7 @@ export const api = {
       consoleGroup?: string;
       remarks?: string;
       driverName?: string;
+      driverPhone?: string;
       minKoliOverrideReason?: string;
     }
   ) =>
