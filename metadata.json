@@ -1,0 +1,8 @@
+{
+  "name": "Fleet Planning Harian",
+  "description": "Aplikasi perencanaan armada harian untuk tim transport logistik: master data armada, import Excel, alokasi order & validasi minimum koli, dashboard utilisasi, dan ekspor laporan.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

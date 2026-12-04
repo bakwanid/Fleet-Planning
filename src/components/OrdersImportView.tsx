@@ -1,0 +1,890 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import * as XLSX from 'xlsx';
+import {
+  FileSpreadsheet,
+  Upload,
+  Plus,
+  Download,
+  AlertTriangle,
+  CheckCircle2,
+  Trash2,
+} from 'lucide-react';
+import { api } from '../lib/api';
+import { downloadSampleExcelTemplate } from '../lib/exportUtils';
+import {
+  DEFAULT_EXCEL_COLUMN_MAP,
+  normalizeNopol,
+  normalizeUnitType,
+  parseExcelRows,
+} from '../lib/fleetRules';
+import type {
+  FleetOrder,
+  MasterDataBundle,
+  TripStatus,
+} from '../types/fleet';
+
+interface OrdersImportViewProps {
+  master: MasterDataBundle;
+  planDate: string;
+  orders: FleetOrder[];
+  canEdit: boolean;
+  onRefreshOrders: () => Promise<void>;
+  onRefreshMaster: () => Promise<void>;
+  onGoToPlanning: () => void;
+}
+
+const MAPPING_FIELDS: Array<{ key: string; label: string; required?: boolean }> = [
+  { key: 'planDate', label: 'Tanggal (DATE)', required: true },
+  { key: 'project', label: 'Customer / Project', required: true },
+  { key: 'pickup', label: 'Lokasi Pickup' },
+  { key: 'route', label: 'Rute' },
+  { key: 'destination', label: 'Tujuan (DESTINATION)', required: true },
+  { key: 'colly', label: 'Koli (COLLY)' },
+  { key: 'qtyReq', label: 'Qty Req' },
+  { key: 'unitCharge', label: 'Unit Diminta (UNIT CHARGE)' },
+  { key: 'qtyAllocated', label: 'Qty Allocated' },
+  { key: 'actualUnit', label: 'Unit Aktual (ACTUAL UNIT)' },
+  { key: 'vendorName', label: 'Vendor (Allocation)' },
+  { key: 'nopol', label: 'Nopol' },
+  { key: 'driverName', label: 'Driver' },
+  { key: 'status', label: 'Status Trip' },
+  { key: 'noted', label: 'Catatan / Console (NOTED)' },
+  { key: 'remarks', label: 'Jam Muat (REMARKS)' },
+  { key: 'atd', label: 'ATD' },
+  { key: 'pic', label: 'PIC' },
+  { key: 'week', label: 'Week' },
+  { key: 'monthLabel', label: 'Month' },
+];
+
+export const OrdersImportView: React.FC<OrdersImportViewProps> = ({
+  master,
+  planDate,
+  orders,
+  canEdit,
+  onRefreshOrders,
+  onRefreshMaster,
+  onGoToPlanning,
+}) => {
+  const [mode, setMode] = useState<'import' | 'manual'>('import');
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  // Manual order state
+  const [mDate, setMDate] = useState(planDate);
+  useEffect(() => {
+    setMDate(planDate);
+  }, [planDate]);
+  const [mProject, setMProject] = useState(master.customers[0]?.name || 'NIKE');
+  const [mPickup, setMPickup] = useState(master.customers[0]?.defaultPickup || 'F14');
+  const [mRoute, setMRoute] = useState('');
+  const [mDestination, setMDestination] = useState('');
+  const [mColly, setMColly] = useState('25');
+  const [mUnitCharge, setMUnitCharge] = useState('CDE');
+  const [mActualUnit, setMActualUnit] = useState('');
+  const [mVendor, setMVendor] = useState('');
+  const [mNopol, setMNopol] = useState('');
+  const [mDriver, setMDriver] = useState('');
+  const [mStatus, setMStatus] = useState<TripStatus>('Contract');
+  const [mRit, setMRit] = useState('1');
+  const [mNoted, setMNoted] = useState('');
+  const [mRemarks, setMRemarks] = useState(
+    master.customers[0]?.defaultLoadingTime || 'Jam 08:00'
+  );
+  const [mAtd, setMAtd] = useState('');
+
+  // Excel import state
+  const [workbook, setWorkbook] = useState<XLSX.WorkBook | null>(null);
+  const [sheetNames, setSheetNames] = useState<string[]>([]);
+  const [selectedSheet, setSelectedSheet] = useState('Data Plan All');
+  const [templateCustomer, setTemplateCustomer] = useState('DEFAULT');
+  const [columnMap, setColumnMap] = useState<Record<string, string>>(
+    () =>
+      master.importTemplates.find((t) => t.customerName === 'DEFAULT')
+        ?.columnMap || DEFAULT_EXCEL_COLUMN_MAP
+  );
+  const [existingDupKeys, setExistingDupKeys] = useState<Set<string>>(new Set());
+  const [previewTab, setPreviewTab] = useState<'valid' | 'problem'>('valid');
+
+  const handleProjectChange = (proj: string) => {
+    setMProject(proj);
+    const cust = master.customers.find((c) => c.name === proj);
+    if (cust) {
+      if (cust.defaultPickup) setMPickup(cust.defaultPickup);
+      if (cust.defaultLoadingTime) setMRemarks(cust.defaultLoadingTime);
+    }
+  };
+
+  const handleCreateManualOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    setSaving(true);
+    try {
+      await api.createOrder({
+        planDate: mDate,
+        project: mProject,
+        pickup: mPickup,
+        route: mRoute,
+        destination: mDestination,
+        colly: Number(mColly) || 0,
+        unitCharge: normalizeUnitType(mUnitCharge, master.unitTypeAliases),
+        actualUnit: mActualUnit
+          ? normalizeUnitType(mActualUnit, master.unitTypeAliases)
+          : '',
+        vendorName: mVendor,
+        nopol: normalizeNopol(mNopol),
+        driverName: mDriver,
+        status: mStatus,
+        rit: Math.max(1, Number(mRit) || 1),
+        noted: mNoted,
+        remarks: mRemarks,
+        atd: mAtd,
+      });
+      setMDestination('');
+      setMNoted('');
+      setNotice('Order baru berhasil disimpan.');
+      await onRefreshOrders();
+    } catch (err: unknown) {
+      setError((err as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError(null);
+    setNotice(null);
+    try {
+      const [buffer, dupRes] = await Promise.all([
+        file.arrayBuffer(),
+        api.getDuplicateKeys(),
+      ]);
+      const wb = XLSX.read(buffer, { type: 'array' });
+      setWorkbook(wb);
+      setSheetNames(wb.SheetNames);
+      const preferredSheet =
+        wb.SheetNames.find(
+          (s) => s.trim().toLowerCase() === 'data plan all'
+        ) || wb.SheetNames[0];
+      setSelectedSheet(preferredSheet);
+      setExistingDupKeys(new Set(dupRes.keys));
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal membaca file Excel. Pastikan format .xlsx / .xls valid.'
+      );
+    }
+  };
+
+  const rawRows = useMemo(() => {
+    if (!workbook || !selectedSheet) return [];
+    const ws = workbook.Sheets[selectedSheet];
+    if (!ws) return [];
+    return XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, {
+      defval: '',
+    });
+  }, [workbook, selectedSheet]);
+
+  const detectedHeaders = useMemo(() => {
+    const keys = new Set<string>();
+    rawRows.slice(0, 15).forEach((r) => {
+      Object.keys(r).forEach((k) => keys.add(k));
+    });
+    return Array.from(keys);
+  }, [rawRows]);
+
+  const parsedResult = useMemo(() => {
+    if (rawRows.length === 0) return { validRows: [], problemRows: [] };
+    return parseExcelRows(
+      rawRows,
+      columnMap,
+      master.vendors,
+      master.vendorAliases,
+      master.unitTypeAliases,
+      existingDupKeys
+    );
+  }, [
+    rawRows,
+    columnMap,
+    master.vendors,
+    master.vendorAliases,
+    master.unitTypeAliases,
+    existingDupKeys,
+  ]);
+
+  const handleLoadTemplate = (custName: string) => {
+    setTemplateCustomer(custName);
+    const found = master.importTemplates.find(
+      (t) => t.customerName === custName
+    );
+    if (found) {
+      setColumnMap(found.columnMap);
+      if (found.sheetName && sheetNames.includes(found.sheetName)) {
+        setSelectedSheet(found.sheetName);
+      }
+    } else {
+      setColumnMap(DEFAULT_EXCEL_COLUMN_MAP);
+    }
+  };
+
+  const handleSaveTemplate = async () => {
+    setError(null);
+    setNotice(null);
+    setSaving(true);
+    try {
+      await api.saveImportTemplate(templateCustomer, selectedSheet, columnMap);
+      await onRefreshMaster();
+      setNotice(`Template mapping untuk ${templateCustomer} berhasil disimpan.`);
+    } catch (err: unknown) {
+      setError((err as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleConfirmImport = async () => {
+    if (parsedResult.validRows.length === 0) return;
+    setError(null);
+    setNotice(null);
+    setSaving(true);
+    try {
+      const res = await api.importOrders(parsedResult.validRows);
+      setNotice(
+        `Berhasil mengimpor ${res.insertedCount} order. Duplikat dilewati: ${res.skippedDuplicates}.`
+      );
+      const dupRes = await api.getDuplicateKeys();
+      setExistingDupKeys(new Set(dupRes.keys));
+      await onRefreshOrders();
+    } catch (err: unknown) {
+      setError((err as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="text-lg font-semibold text-slate-900">
+            Order Pengiriman &amp; Import Excel
+          </h2>
+          <p className="text-sm text-slate-500">
+            Impor sheet Data Plan All dengan template mapping per customer, normalisasi otomatis, dan deteksi duplikat.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+            <button
+              type="button"
+              onClick={() => setMode('import')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                mode === 'import'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Import Excel
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('manual')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                mode === 'manual'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Input Manual
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={onGoToPlanning}
+            className="px-3.5 py-2 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+          >
+            Lihat di Planning Board
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div
+          role="alert"
+          className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700"
+        >
+          {error}
+        </div>
+      )}
+      {notice && (
+        <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">
+          {notice}
+        </div>
+      )}
+
+      {mode === 'import' && (
+        <div className="space-y-6">
+          <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-medium rounded-lg cursor-pointer inline-flex items-center gap-2 transition-colors">
+                  <Upload className="w-4 h-4" />
+                  Pilih File Excel (.xlsx / .xls)
+                  <input
+                    type="file"
+                    accept=".xlsx,.xls,.csv"
+                    onChange={handleFileUpload}
+                    className="hidden"
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() => downloadSampleExcelTemplate(planDate)}
+                  className="px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-medium rounded-lg cursor-pointer inline-flex items-center gap-2"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Unduh Contoh Excel (Data Plan All)
+                </button>
+              </div>
+
+              {sheetNames.length > 0 && (
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="text-slate-500">Sheet aktif:</span>
+                  <select
+                    aria-label="Pilih sheet Excel"
+                    value={selectedSheet}
+                    onChange={(e) => setSelectedSheet(e.target.value)}
+                    className="px-2.5 py-1.5 border border-slate-300 rounded-md bg-white text-slate-900"
+                  >
+                    {sheetNames.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+
+            {/* Mapping template per customer */}
+            <div className="border-t border-slate-200 pt-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <FileSpreadsheet className="w-4 h-4 text-slate-500" />
+                  <span className="text-xs font-semibold text-slate-800">
+                    Mapping Kolom per Customer
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="Template mapping customer"
+                    value={templateCustomer}
+                    onChange={(e) => handleLoadTemplate(e.target.value)}
+                    className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
+                  >
+                    <option value="DEFAULT">DEFAULT (Data Plan All)</option>
+                    {master.customers.map((c) => (
+                      <option key={c.id} value={c.name}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      onClick={handleSaveTemplate}
+                      disabled={saving}
+                      className="px-3 py-1.5 text-xs font-medium bg-slate-900 text-white rounded-md hover:bg-slate-800 cursor-pointer"
+                    >
+                      Simpan Template Mapping
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-2.5">
+                {MAPPING_FIELDS.map((field) => (
+                  <div key={field.key}>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1 truncate">
+                      {field.label}
+                      {field.required && <span className="text-red-600"> *</span>}
+                    </label>
+                    {detectedHeaders.length > 0 ? (
+                      <select
+                        value={columnMap[field.key] || ''}
+                        onChange={(e) =>
+                          setColumnMap((prev) => ({
+                            ...prev,
+                            [field.key]: e.target.value,
+                          }))
+                        }
+                        className="w-full px-2 py-1 text-xs border border-slate-300 rounded bg-white"
+                      >
+                        <option value="">-- Abaikan --</option>
+                        {detectedHeaders.map((h) => (
+                          <option key={h} value={h}>
+                            {h}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        value={columnMap[field.key] || ''}
+                        onChange={(e) =>
+                          setColumnMap((prev) => ({
+                            ...prev,
+                            [field.key]: e.target.value,
+                          }))
+                        }
+                        className="w-full px-2 py-1 text-xs border border-slate-300 rounded"
+                      />
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {rawRows.length > 0 && (
+            <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+              <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewTab('valid')}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 cursor-pointer ${
+                      previewTab === 'valid'
+                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                        : 'text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Baris Valid ({parsedResult.validRows.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewTab('problem')}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 cursor-pointer ${
+                      previewTab === 'problem'
+                        ? 'bg-red-50 text-red-800 border border-red-200'
+                        : 'text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                    Bermasalah / Duplikat ({parsedResult.problemRows.length})
+                  </button>
+                </div>
+
+                {canEdit && parsedResult.validRows.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={handleConfirmImport}
+                    className="px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-medium rounded-lg cursor-pointer"
+                  >
+                    {saving
+                      ? 'Menyimpan...'
+                      : `Simpan ${parsedResult.validRows.length} Order Valid`}
+                  </button>
+                )}
+              </div>
+
+              <div className="overflow-x-auto">
+                {previewTab === 'valid' ? (
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                        <th className="py-2 px-3">Baris</th>
+                        <th className="py-2 px-3">Tanggal</th>
+                        <th className="py-2 px-3">Project</th>
+                        <th className="py-2 px-3">Pickup</th>
+                        <th className="py-2 px-3">Tujuan</th>
+                        <th className="py-2 px-3 text-right">Koli</th>
+                        <th className="py-2 px-3">Unit Charge</th>
+                        <th className="py-2 px-3">Vendor</th>
+                        <th className="py-2 px-3">Nopol</th>
+                        <th className="py-2 px-3">Status / Rit</th>
+                        <th className="py-2 px-3">Console / Catatan</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {parsedResult.validRows.map((r) => (
+                        <tr key={r.rowIndex}>
+                          <td className="py-2 px-3 font-mono tabular-nums text-slate-400">
+                            #{r.rowIndex}
+                          </td>
+                          <td className="py-2 px-3 font-mono tabular-nums">
+                            {r.planDate}
+                          </td>
+                          <td className="py-2 px-3 font-semibold">{r.project}</td>
+                          <td className="py-2 px-3">{r.pickup || '-'}</td>
+                          <td className="py-2 px-3">{r.destination}</td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums">
+                            {r.colly}
+                          </td>
+                          <td className="py-2 px-3">{r.unitCharge || '-'}</td>
+                          <td className="py-2 px-3">{r.vendorName || '-'}</td>
+                          <td className="py-2 px-3 font-mono">{r.nopol || '-'}</td>
+                          <td className="py-2 px-3 whitespace-nowrap">
+                            {r.status} · Rit {r.rit}
+                          </td>
+                          <td className="py-2 px-3 text-slate-600">
+                            {[r.consoleGroup, r.noted, r.remarks]
+                              .filter(Boolean)
+                              .join(' · ') || '-'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                ) : parsedResult.problemRows.length === 0 ? (
+                  <p className="p-6 text-xs text-slate-500">
+                    Tidak ada baris bermasalah atau duplikat.
+                  </p>
+                ) : (
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-red-50 border-b border-red-200 text-red-800">
+                        <th className="py-2 px-3">Baris</th>
+                        <th className="py-2 px-3">Tanggal</th>
+                        <th className="py-2 px-3">Project</th>
+                        <th className="py-2 px-3">Tujuan</th>
+                        <th className="py-2 px-3">Nopol</th>
+                        <th className="py-2 px-3">Keterangan Masalah</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {parsedResult.problemRows.map((r) => (
+                        <tr key={r.rowIndex}>
+                          <td className="py-2 px-3 font-mono tabular-nums">
+                            #{r.rowIndex}
+                          </td>
+                          <td className="py-2 px-3 font-mono">
+                            {r.planDate || '(kosong/salah)'}
+                          </td>
+                          <td className="py-2 px-3">{r.project || '(kosong)'}</td>
+                          <td className="py-2 px-3">{r.destination || '(kosong)'}</td>
+                          <td className="py-2 px-3 font-mono">{r.nopol || '-'}</td>
+                          <td className="py-2 px-3 text-red-700 font-medium">
+                            {r.issues.join('; ')}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {mode === 'manual' && canEdit && (
+        <form
+          onSubmit={handleCreateManualOrder}
+          className="bg-white border border-slate-200 rounded-lg p-5 space-y-4"
+        >
+          <h3 className="text-sm font-semibold text-slate-900">
+            Input Order Pengiriman Manual
+          </h3>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Tanggal
+              </label>
+              <input
+                type="date"
+                required
+                value={mDate}
+                onChange={(e) => setMDate(e.target.value)}
+                className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Project / Customer
+              </label>
+              <select
+                value={mProject}
+                onChange={(e) => handleProjectChange(e.target.value)}
+                className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-md bg-white"
+              >
+                {master.customers.map((c) => (
+                  <option key={c.id} value={c.name}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Pickup
+              </label>
+              <input
+                value={mPickup}
+                onChange={(e) => setMPickup(e.target.value)}
+                placeholder="F14 / CELLA"
+                className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Rute
+              </label>
+              <input
+                value={mRoute}
+                onChange={(e) => setMRoute(e.target.value)}
+                placeholder="JKT-BDG"
+                className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Tujuan (Destination) *
+              </label>
+              <input
+                required
+                value={mDestination}
+                onChange={(e) => setMDestination(e.target.value)}
+                placeholder="Nama toko / gudang tujuan"
+                className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Jumlah Koli (COLLY) *
+              </label>
+              <input
+                type="number"
+                min={0}
+                required
+                value={mColly}
+                onChange={(e) => setMColly(e.target.value)}
+                className="w-full px-3 py-1.5 text-sm font-mono tabular-nums border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Tipe Unit Diminta
+              </label>
+              <select
+                value={mUnitCharge}
+                onChange={(e) => setMUnitCharge(e.target.value)}
+                className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-md bg-white"
+              >
+                {master.unitTypes.map((t) => (
+                  <option key={t.id} value={t.code}>
+                    {t.code}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Status Trip
+              </label>
+              <select
+                value={mStatus}
+                onChange={(e) => setMStatus(e.target.value as TripStatus)}
+                className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-md bg-white"
+              >
+                <option value="Contract">Contract</option>
+                <option value="On-call">On-call</option>
+                <option value="Dedicated">Dedicated</option>
+                <option value="DSV">DSV</option>
+                <option value="Reroute">Reroute</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Rit
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={6}
+                value={mRit}
+                onChange={(e) => setMRit(e.target.value)}
+                className="w-full px-3 py-1.5 text-sm font-mono tabular-nums border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Jam Muat (REMARKS)
+              </label>
+              <input
+                value={mRemarks}
+                onChange={(e) => setMRemarks(e.target.value)}
+                placeholder="Jam 08:00"
+                className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Catatan / Console (NOTED)
+              </label>
+              <input
+                value={mNoted}
+                onChange={(e) => setMNoted(e.target.value)}
+                placeholder="Misal: CONSOLE 1"
+                className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Nopol (opsional)
+              </label>
+              <input
+                value={mNopol}
+                onChange={(e) => setMNopol(e.target.value)}
+                placeholder="Kosongkan jika belum alokasi"
+                className="w-full px-3 py-1.5 text-sm font-mono uppercase border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Vendor (opsional)
+              </label>
+              <input
+                value={mVendor}
+                onChange={(e) => setMVendor(e.target.value)}
+                className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Unit Aktual (opsional)
+              </label>
+              <input
+                value={mActualUnit}
+                onChange={(e) => setMActualUnit(e.target.value)}
+                className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                ATD / Driver
+              </label>
+              <div className="flex gap-2">
+                <input
+                  value={mDriver}
+                  onChange={(e) => setMDriver(e.target.value)}
+                  placeholder="Driver"
+                  className="w-1/2 px-2.5 py-1.5 text-sm border border-slate-300 rounded-md"
+                />
+                <input
+                  value={mAtd}
+                  onChange={(e) => setMAtd(e.target.value)}
+                  placeholder="ATD"
+                  className="w-1/2 px-2.5 py-1.5 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={saving}
+              className="px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-medium rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              {saving ? 'Menyimpan...' : 'Simpan Order'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Orders list for selected planDate */}
+      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+          <h3 className="text-sm font-semibold text-slate-900">
+            Daftar Order Tanggal {planDate} ({orders.length})
+          </h3>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs sm:text-sm">
+            <thead>
+              <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-medium">
+                <th className="py-2.5 px-4">Project</th>
+                <th className="py-2.5 px-4">Pickup</th>
+                <th className="py-2.5 px-4">Tujuan</th>
+                <th className="py-2.5 px-4 text-right">Koli</th>
+                <th className="py-2.5 px-4">Unit</th>
+                <th className="py-2.5 px-4">Nopol</th>
+                <th className="py-2.5 px-4">Status · Rit</th>
+                <th className="py-2.5 px-4">Jam Muat</th>
+                {canEdit && <th className="py-2.5 px-4 text-right">Hapus</th>}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200">
+              {orders.length === 0 ? (
+                <tr>
+                  <td colSpan={9} className="py-6 px-4 text-center text-slate-500">
+                    Belum ada order pada tanggal {planDate}.
+                  </td>
+                </tr>
+              ) : (
+                orders.map((o) => (
+                  <tr key={o.id} className="hover:bg-slate-50">
+                    <td className="py-2 px-4 font-semibold">{o.project}</td>
+                    <td className="py-2 px-4">{o.pickup || '-'}</td>
+                    <td className="py-2 px-4">
+                      {o.destination}
+                      {o.consoleGroup && (
+                        <span className="ml-2 text-xs text-blue-700 font-medium">
+                          [{o.consoleGroup}]
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2 px-4 text-right font-mono tabular-nums">
+                      {o.colly}
+                    </td>
+                    <td className="py-2 px-4">
+                      {o.actualUnit || o.unitCharge || '-'}
+                    </td>
+                    <td className="py-2 px-4 font-mono">
+                      {o.nopol || (
+                        <span className="text-slate-400 font-sans">Belum</span>
+                      )}
+                    </td>
+                    <td className="py-2 px-4 whitespace-nowrap">
+                      {o.status} · Rit {o.rit}
+                    </td>
+                    <td className="py-2 px-4 whitespace-nowrap">
+                      {o.remarks || '-'}
+                    </td>
+                    {canEdit && (
+                      <td className="py-2 px-4 text-right">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await api.deleteOrder(o.id);
+                            await onRefreshOrders();
+                          }}
+                          aria-label={`Hapus order ${o.project} ${o.destination}`}
+                          className="text-slate-400 hover:text-red-600 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </td>
+                    )}
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+};
