@@ -1,12 +1,21 @@
 import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import {
+  buildPeriodBreakdown,
+  formatUtilizationPercent,
+  getOrderMonthLabel,
+  type DashboardExportFilters,
+  type PeriodBreakdownGranularity,
+} from './dashboardPeriod';
 import { buildWhatsAppUrl, getTodayLocalIsoDate } from './fleetRules';
 import { buildMasterTemplateSheets } from './masterTemplate';
+import type { DashboardSummary } from '../db/repository';
 import type { FleetOrder, MasterDataBundle } from '../types/fleet';
 
 function sortOrdersForExport(orders: FleetOrder[]): FleetOrder[] {
   return [...orders].sort((a, b) => {
+    if (a.planDate !== b.planDate) return a.planDate.localeCompare(b.planDate);
     if (a.rit !== b.rit) return a.rit - b.rit;
     const aHasUnit = Boolean(a.nopol || a.allocatedUnitId);
     const bHasUnit = Boolean(b.nopol || b.allocatedUnitId);
@@ -201,3 +210,467 @@ export function downloadMasterDataTemplate(
       : 'Template-Master-Data-Armada.xlsx';
   XLSX.writeFile(wb, fileName);
 }
+
+export interface DashboardExportParams {
+  summary: DashboardSummary;
+  orders: FleetOrder[];
+  startDate: string;
+  endDate: string;
+  periodLabel: string;
+  fileSuffix: string;
+  breakdownGranularity: PeriodBreakdownGranularity;
+  breakdownTitle: string;
+  filters: DashboardExportFilters;
+}
+
+function buildFilterDescription(filters: DashboardExportFilters): string {
+  const parts: string[] = [];
+  if (filters.month) parts.push(`Month: ${filters.month}`);
+  if (filters.project) parts.push(`Project: ${filters.project}`);
+  if (filters.vendor) parts.push(`Vendor: ${filters.vendor}`);
+  if (filters.unitType) parts.push(`Tipe: ${filters.unitType}`);
+  if (filters.status) parts.push(`Status: ${filters.status}`);
+  return parts.length > 0 ? parts.join(' | ') : 'Semua Data (Tanpa Filter Tambahan)';
+}
+
+function buildOrderNoteString(o: FleetOrder): string {
+  return Array.from(
+    new Set(
+      [
+        o.consoleGroup,
+        o.noted,
+        o.minKoliOverrideReason ? `Min Koli: ${o.minKoliOverrideReason}` : '',
+      ]
+        .map((s) => s.trim())
+        .filter(Boolean)
+    )
+  ).join(' | ');
+}
+
+export function exportDashboardToExcel(params: DashboardExportParams): void {
+  const {
+    summary,
+    orders,
+    startDate,
+    endDate,
+    periodLabel,
+    fileSuffix,
+    breakdownGranularity,
+    filters,
+  } = params;
+
+  const totalContractRits = summary.contractUnits.reduce((s, u) => s + u.ritCount, 0);
+  const totalOnCallTrips = summary.onCallByVendor.reduce((s, v) => s + v.tripCount, 0);
+  const breakdownRows = buildPeriodBreakdown(orders, breakdownGranularity);
+  const filterDesc = buildFilterDescription(filters);
+
+  const wb = XLSX.utils.book_new();
+
+  // 1. Ringkasan Sheet
+  const summaryAoa: (string | number)[][] = [
+    ['LAPORAN DASHBOARD UTILISASI & AUDIT MUATAN'],
+    ['Periode', periodLabel],
+    ['Rentang Tanggal', `${startDate || '-'} s/d ${endDate || '-'}`],
+    ['Filter Aktif', filterDesc],
+    ['Tanggal Export', getTodayLocalIsoDate()],
+    [],
+    ['RINGKASAN KPI', 'NILAI'],
+    ['Total Rit Unit Kontrak', totalContractRits],
+    ['Periode Hari Tersedia', summary.totalDaysAvailable],
+    ['Total Unit Kontrak', summary.contractUnits.length],
+    ['Unit Kontrak Menganggur', summary.idleContractUnits.length],
+    ['Total Trip On-Call', totalOnCallTrips],
+    ['Total Koli Teralokasi', summary.totalQtyAllocated],
+    ['Trip Di Bawah Minimum Koli', summary.underMinimumTrips.length],
+    ['Total Order Terfilter', orders.length],
+    [],
+    ['ALOKASI PER PROJECT', 'TOTAL KOLI ALOKASI', 'PERSENTASE (%)', 'JUMLAH TRIP'],
+    ...(summary.projectAllocation.length > 0
+      ? summary.projectAllocation.map((p) => [
+          p.project,
+          p.qtyAllocated,
+          Number(p.percentage.toFixed(1)),
+          p.tripCount,
+        ])
+      : [['Tidak ada data alokasi project pada periode ini', 0, 0, 0]]),
+  ];
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(summaryAoa), 'Ringkasan');
+
+  // 2. Rekap Periodik Sheet
+  const breakdownAoa: (string | number)[][] = [
+    [
+      'Periode',
+      'Total Order',
+      'Order Teralokasi',
+      'Belum Alokasi',
+      'Total Rit (Trip)',
+      'Trip Kontrak',
+      'Trip On-Call',
+      'Total Koli',
+    ],
+    ...(breakdownRows.length > 0
+      ? breakdownRows.map((r) => [
+          r.periodLabel,
+          r.orderCount,
+          r.allocatedCount,
+          r.unallocatedCount,
+          r.ritCount,
+          r.contractTripCount,
+          r.onCallTripCount,
+          r.totalKoli,
+        ])
+      : [['Tidak ada order pada periode ini', 0, 0, 0, 0, 0, 0, 0]]),
+  ];
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(breakdownAoa), 'Rekap Periodik');
+
+  // 3. Utilisasi Kontrak Sheet
+  const contractAoa: (string | number)[][] = [
+    [
+      'Nopol',
+      'Vendor',
+      'Tipe Unit',
+      'Status Unit',
+      'Hari Pakai',
+      'Hari Tersedia',
+      'Utilisasi (%)',
+      'Jumlah Rit',
+      'Total Koli',
+    ],
+    ...(summary.contractUnits.length > 0
+      ? summary.contractUnits.map((u) => [
+          u.nopol,
+          u.vendorName,
+          u.unitType,
+          u.status,
+          u.daysUsed,
+          u.daysAvailable,
+          formatUtilizationPercent(u.daysUsed, u.daysAvailable),
+          u.ritCount,
+          u.totalKoli,
+        ])
+      : [['Tidak ada unit kontrak', '-', '-', '-', 0, 0, '0.0%', 0, 0]]),
+  ];
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(contractAoa), 'Utilisasi Kontrak');
+
+  // 4. Unit Menganggur Sheet
+  const idleAoa: (string | number)[][] = [
+    ['Nopol', 'Vendor', 'Tipe Unit', 'Status Unit'],
+    ...(summary.idleContractUnits.length > 0
+      ? summary.idleContractUnits.map((u) => [u.nopol, u.vendorName, u.unitType, u.status])
+      : [['Semua unit kontrak terpakai', '-', '-', '-']]),
+  ];
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(idleAoa), 'Unit Menganggur');
+
+  // 5. On-Call Summary Sheet
+  const onCallAoa: (string | number)[][] = [
+    ['ON-CALL PER VENDOR', 'JUMLAH TRIP', 'TOTAL KOLI'],
+    ...(summary.onCallByVendor.length > 0
+      ? summary.onCallByVendor.map((v) => [v.vendorName, v.tripCount, v.totalKoli])
+      : [['Belum ada trip on-call per vendor', 0, 0]]),
+    [],
+    ['ON-CALL PER PROJECT', 'JUMLAH TRIP', 'TOTAL KOLI'],
+    ...(summary.onCallByProject.length > 0
+      ? summary.onCallByProject.map((p) => [p.project, p.tripCount, p.totalKoli])
+      : [['Belum ada trip on-call per project', 0, 0]]),
+  ];
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(onCallAoa), 'On-Call Summary');
+
+  // 6. Audit Min Koli Sheet
+  const auditAoa: (string | number)[][] = [
+    [
+      'Tanggal Plan',
+      'Nopol',
+      'Rit',
+      'Tipe Unit',
+      'Vendor',
+      'Project',
+      'Total Koli',
+      'Min Wajib',
+      'Alasan Planner',
+    ],
+    ...(summary.underMinimumTrips.length > 0
+      ? summary.underMinimumTrips.map((item) => [
+          item.planDate,
+          item.nopol,
+          item.rit,
+          item.unitType,
+          item.vendorName,
+          item.projects,
+          item.totalKoli,
+          item.minRequired,
+          item.reason,
+        ])
+      : [['Tidak ada pelanggaran minimum koli', '-', 0, '-', '-', '-', 0, 0, '-']]),
+  ];
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(auditAoa), 'Audit Min Koli');
+
+  // 7. Detail Order Sheet
+  const sortedOrders = sortOrdersForExport(orders);
+  const detailAoa: (string | number)[][] = [
+    [
+      'Tanggal Plan',
+      'Tanggal Kirim',
+      'Bulan',
+      'Week',
+      'Project',
+      'Pickup',
+      'Tujuan',
+      'Koli',
+      'Unit Charge',
+      'Actual Unit',
+      'Nopol',
+      'Driver',
+      'No. HP Driver',
+      'Link WA Driver',
+      'Vendor',
+      'Status',
+      'Rit',
+      'Jam Muat',
+      'Catatan',
+    ],
+    ...(sortedOrders.length > 0
+      ? sortedOrders.map((o) => [
+          o.planDate,
+          o.deliveryDate || o.planDate,
+          getOrderMonthLabel(o),
+          o.week || '-',
+          o.project,
+          o.pickup || '-',
+          o.destination,
+          o.colly,
+          o.unitCharge || '-',
+          o.actualUnit || o.unitCharge || '-',
+          o.nopol || 'BELUM ALOKASI',
+          o.driverName || '-',
+          o.driverPhone || '-',
+          buildWhatsAppUrl(o.driverPhone) || '-',
+          o.vendorName || '-',
+          o.status,
+          o.rit,
+          o.remarks || '-',
+          buildOrderNoteString(o) || '-',
+        ])
+      : [['Tidak ada data order pada filter ini', '-', '-', '-', '-', '-', '-', 0, '-', '-', '-', '-', '-', '-', '-', '-', 0, '-', '-']]),
+  ];
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(detailAoa), 'Detail Order');
+
+  XLSX.writeFile(wb, `Dashboard-Utilisasi-${fileSuffix}.xlsx`);
+}
+
+export function exportDashboardToPdf(params: DashboardExportParams): void {
+  const {
+    summary,
+    orders,
+    startDate,
+    endDate,
+    periodLabel,
+    fileSuffix,
+    breakdownGranularity,
+    breakdownTitle,
+    filters,
+  } = params;
+
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const getNextY = (fallback: number): number => {
+    const last = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable;
+    return (last?.finalY ?? fallback) + 8;
+  };
+
+  const totalContractRits = summary.contractUnits.reduce((s, u) => s + u.ritCount, 0);
+  const totalOnCallTrips = summary.onCallByVendor.reduce((s, v) => s + v.tripCount, 0);
+  const breakdownRows = buildPeriodBreakdown(orders, breakdownGranularity);
+  const filterDesc = buildFilterDescription(filters);
+
+  doc.setFontSize(14);
+  doc.text(`Dashboard Utilisasi & Audit Muatan — ${periodLabel}`, 14, 15);
+  doc.setFontSize(8.5);
+  doc.text(
+    `Rentang: ${startDate || '-'} s/d ${endDate || '-'}   |   Filter: ${filterDesc}   |   Dicetak: ${getTodayLocalIsoDate()}`,
+    14,
+    21
+  );
+
+  // KPI Table
+  autoTable(doc, {
+    startY: 25,
+    styles: { fontSize: 8, cellPadding: 2 },
+    headStyles: { fillColor: [15, 23, 42] },
+    head: [
+      [
+        'Total Rit Kontrak',
+        'Hari Tersedia',
+        'Unit Kontrak',
+        'Unit Menganggur',
+        'Trip On-Call',
+        'Total Koli Alokasi',
+        'Audit Min Koli',
+        'Total Order',
+      ],
+    ],
+    body: [
+      [
+        String(totalContractRits),
+        String(summary.totalDaysAvailable),
+        String(summary.contractUnits.length),
+        String(summary.idleContractUnits.length),
+        String(totalOnCallTrips),
+        String(summary.totalQtyAllocated),
+        String(summary.underMinimumTrips.length),
+        String(orders.length),
+      ],
+    ],
+  });
+
+  // Period Breakdown Table
+  let currentY = getNextY(45);
+  doc.setFontSize(10);
+  doc.text(breakdownTitle, 14, currentY);
+  autoTable(doc, {
+    startY: currentY + 2,
+    styles: { fontSize: 7.5, cellPadding: 1.8 },
+    headStyles: { fillColor: [30, 58, 138] },
+    head: [
+      [
+        'Periode',
+        'Total Order',
+        'Teralokasi',
+        'Belum Alokasi',
+        'Total Rit',
+        'Trip Kontrak',
+        'Trip On-Call',
+        'Total Koli',
+      ],
+    ],
+    body:
+      breakdownRows.length > 0
+        ? breakdownRows.map((r) => [
+            r.periodLabel,
+            String(r.orderCount),
+            String(r.allocatedCount),
+            String(r.unallocatedCount),
+            String(r.ritCount),
+            String(r.contractTripCount),
+            String(r.onCallTripCount),
+            String(r.totalKoli),
+          ])
+        : [['Tidak ada order pada periode ini', '0', '0', '0', '0', '0', '0', '0']],
+  });
+
+  // Project Allocation Table (if any)
+  if (summary.projectAllocation.length > 0) {
+    currentY = getNextY(currentY + 20);
+    doc.setFontSize(10);
+    doc.text('Alokasi Muatan per Project', 14, currentY);
+    autoTable(doc, {
+      startY: currentY + 2,
+      styles: { fontSize: 7.5, cellPadding: 1.8 },
+      headStyles: { fillColor: [15, 23, 42] },
+      head: [['Project', 'Total Koli Alokasi', 'Persentase (%)', 'Jumlah Trip']],
+      body: summary.projectAllocation.map((p) => [
+        p.project,
+        String(p.qtyAllocated),
+        `${p.percentage.toFixed(1)}%`,
+        String(p.tripCount),
+      ]),
+    });
+  }
+
+  // Contract Unit Utilization Table
+  currentY = getNextY(currentY + 20);
+  doc.setFontSize(10);
+  doc.text('Utilisasi Unit Kontrak', 14, currentY);
+  autoTable(doc, {
+    startY: currentY + 2,
+    styles: { fontSize: 7.5, cellPadding: 1.8 },
+    headStyles: { fillColor: [15, 23, 42] },
+    head: [
+      ['Nopol', 'Vendor', 'Tipe', 'Status', 'Hari Pakai', 'Tersedia', 'Utilisasi', 'Rit', 'Koli'],
+    ],
+    body:
+      summary.contractUnits.length > 0
+        ? summary.contractUnits.map((u) => [
+            u.nopol,
+            u.vendorName,
+            u.unitType,
+            u.status,
+            String(u.daysUsed),
+            String(u.daysAvailable),
+            formatUtilizationPercent(u.daysUsed, u.daysAvailable),
+            String(u.ritCount),
+            String(u.totalKoli),
+          ])
+        : [['Tidak ada unit kontrak', '-', '-', '-', '0', '0', '0.0%', '0', '0']],
+  });
+
+  // Idle Contract Units (if any)
+  if (summary.idleContractUnits.length > 0) {
+    currentY = getNextY(currentY + 20);
+    doc.setFontSize(10);
+    doc.text(`Unit Kontrak Menganggur (${summary.idleContractUnits.length})`, 14, currentY);
+    autoTable(doc, {
+      startY: currentY + 2,
+      styles: { fontSize: 7.5, cellPadding: 1.8 },
+      headStyles: { fillColor: [180, 83, 9] },
+      head: [['Nopol', 'Vendor', 'Tipe Unit', 'Status Unit']],
+      body: summary.idleContractUnits.map((u) => [
+        u.nopol,
+        u.vendorName,
+        u.unitType,
+        u.status,
+      ]),
+    });
+  }
+
+  // On-Call Summary
+  if (summary.onCallByVendor.length > 0 || summary.onCallByProject.length > 0) {
+    currentY = getNextY(currentY + 20);
+    doc.setFontSize(10);
+    doc.text('Frekuensi Trip On-Call (Per Vendor & Project)', 14, currentY);
+    autoTable(doc, {
+      startY: currentY + 2,
+      styles: { fontSize: 7.5, cellPadding: 1.8 },
+      headStyles: { fillColor: [15, 23, 42] },
+      head: [['Kategori', 'Nama', 'Jumlah Trip', 'Total Koli']],
+      body: [
+        ...summary.onCallByVendor.map((v) => [
+          'Vendor',
+          v.vendorName,
+          String(v.tripCount),
+          String(v.totalKoli),
+        ]),
+        ...summary.onCallByProject.map((p) => [
+          'Project',
+          p.project,
+          String(p.tripCount),
+          String(p.totalKoli),
+        ]),
+      ],
+    });
+  }
+
+  // Audit Minimum Koli
+  currentY = getNextY(currentY + 20);
+  doc.setFontSize(10);
+  doc.text('Audit Minimum Koli (E-BV < 30 / E-LT < 50)', 14, currentY);
+  autoTable(doc, {
+    startY: currentY + 2,
+    styles: { fontSize: 7.5, cellPadding: 1.8 },
+    headStyles: { fillColor: [185, 28, 28] },
+    head: [['Tanggal', 'Nopol (Rit)', 'Tipe', 'Vendor', 'Project', 'Koli / Min', 'Alasan Planner']],
+    body:
+      summary.underMinimumTrips.length > 0
+        ? summary.underMinimumTrips.map((item) => [
+            item.planDate,
+            `${item.nopol} (Rit ${item.rit})`,
+            item.unitType,
+            item.vendorName,
+            item.projects,
+            `${item.totalKoli} / ${item.minRequired}`,
+            item.reason,
+          ])
+        : [['Tidak ada pelanggaran minimum koli pada periode ini', '-', '-', '-', '-', '-', '-']],
+  });
+
+  doc.save(`Dashboard-Utilisasi-${fileSuffix}.pdf`);
+}
+
