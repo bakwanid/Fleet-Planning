@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Eye, EyeOff, KeyRound, LogIn, Truck, UserPlus } from 'lucide-react';
 import { api, setApiToken } from '../lib/api';
 import { validateUserAccountInput } from '../lib/authValidation';
+import { Watermark } from './Watermark';
 import type { AppUser } from '../types/fleet';
 
 interface LoginViewProps {
@@ -105,7 +106,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onAuthenticated }) => {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+    <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-4 gap-4">
       <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-6 sm:p-8">
         <div className="flex items-center gap-3 mb-6">
           <div className="w-10 h-10 rounded-lg bg-blue-700 text-white flex items-center justify-center shrink-0">
@@ -361,6 +362,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onAuthenticated }) => {
           </form>
         )}
       </div>
+      <Watermark />
     </div>
   );
 };

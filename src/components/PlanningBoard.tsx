@@ -13,6 +13,9 @@ import {
   Check,
   X,
   MessageCircle,
+  ChevronDown,
+  ChevronUp,
+  Search,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { exportPlanningToExcel, exportPlanningToPdf } from '../lib/exportUtils';
@@ -29,6 +32,7 @@ import {
   validateMinimumKoli,
   type UnitSuggestion,
 } from '../lib/fleetRules';
+import { filterFleetUnit } from '../lib/searchFilters';
 import type {
   FleetOrder,
   FleetUnit,
@@ -60,6 +64,9 @@ export const PlanningBoard: React.FC<PlanningBoardProps> = ({
   const [searchOrder, setSearchOrder] = useState('');
   const [projectFilter, setProjectFilter] = useState('');
   const [unitFilter, setUnitFilter] = useState<'all' | 'kontrak' | 'oncall'>('all');
+  const [unitSearch, setUnitSearch] = useState('');
+  const [showUsedUnits, setShowUsedUnits] = useState(true);
+  const [showAvailableUnits, setShowAvailableUnits] = useState(true);
   const [dragOrderId, setDragOrderId] = useState<number | null>(null);
   const [selectedOrderForAssign, setSelectedOrderForAssign] = useState<FleetOrder | null>(null);
   const [copiedWa, setCopiedWa] = useState(false);
@@ -176,19 +183,32 @@ export const PlanningBoard: React.FC<PlanningBoardProps> = ({
   }, [orders, allocatedOrders, master.units, unitByNopol]);
 
   const { usedUnits, availableUnits } = useMemo(() => {
-    const matchesTypeFilter = (u: FleetUnit) => {
-      const isOnCall = u.isOnCall || u.vendorType === 'On-call';
-      if (unitFilter === 'kontrak' && isOnCall) return false;
-      if (unitFilter === 'oncall' && !isOnCall) return false;
-      return true;
+    const getUnitOrdersList = (unitId: number): FleetOrder[] => {
+      const ritMap = ordersByUnit.get(unitId);
+      if (!ritMap) return [];
+      return Array.from(ritMap.values()).flat();
     };
 
     const used = master.units
-      .filter((u) => matchesTypeFilter(u) && ordersByUnit.has(u.id))
+      .filter(
+        (u) =>
+          ordersByUnit.has(u.id) &&
+          filterFleetUnit(u, getUnitOrdersList(u.id), {
+            typeFilter: unitFilter,
+            query: unitSearch,
+          })
+      )
       .sort((a, b) => a.nopol.localeCompare(b.nopol));
 
     const available = master.units
-      .filter((u) => matchesTypeFilter(u) && !ordersByUnit.has(u.id))
+      .filter(
+        (u) =>
+          !ordersByUnit.has(u.id) &&
+          filterFleetUnit(u, [], {
+            typeFilter: unitFilter,
+            query: unitSearch,
+          })
+      )
       .sort((a, b) => {
         const aMaint = a.status === 'maintenance' ? 1 : 0;
         const bMaint = b.status === 'maintenance' ? 1 : 0;
@@ -197,7 +217,7 @@ export const PlanningBoard: React.FC<PlanningBoardProps> = ({
       });
 
     return { usedUnits: used, availableUnits: available };
-  }, [master.units, unitFilter, ordersByUnit]);
+  }, [master.units, unitFilter, unitSearch, ordersByUnit]);
 
   const openAllocationModal = (
     order: FleetOrder,
@@ -733,42 +753,56 @@ export const PlanningBoard: React.FC<PlanningBoardProps> = ({
 
         {/* Right: Fleet Units Split into Used & Available */}
         <div className="lg:col-span-7 space-y-4">
-          {/* Header & Type Filter */}
-          <div className="bg-white border border-slate-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="text-sm font-semibold text-slate-900">
-                Armada Hari Ini ({usedUnits.length + availableUnits.length})
-              </h3>
-              <p className="text-xs text-slate-500 tabular-nums">
-                Terpakai: <strong className="text-slate-800">{usedUnits.length}</strong> · Tersedia:{' '}
-                <strong className="text-emerald-700">
-                  {availableUnits.filter((u) => u.status === 'aktif').length}
-                </strong>
-                {availableUnits.some((u) => u.status === 'maintenance') &&
-                  ` · Maintenance: ${availableUnits.filter((u) => u.status === 'maintenance').length}`}
-              </p>
+          {/* Header, Search & Type Filter */}
+          <div className="bg-white border border-slate-200 rounded-lg px-4 py-3 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Armada Hari Ini ({usedUnits.length + availableUnits.length})
+                </h3>
+                <p className="text-xs text-slate-500 tabular-nums">
+                  Terpakai: <strong className="text-slate-800">{usedUnits.length}</strong> · Tersedia:{' '}
+                  <strong className="text-emerald-700">
+                    {availableUnits.filter((u) => u.status === 'aktif').length}
+                  </strong>
+                  {availableUnits.some((u) => u.status === 'maintenance') &&
+                    ` · Maintenance: ${availableUnits.filter((u) => u.status === 'maintenance').length}`}
+                </p>
+              </div>
+              <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                {(
+                  [
+                    ['all', 'Semua'],
+                    ['kontrak', 'Kontrak'],
+                    ['oncall', 'On-call'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setUnitFilter(key)}
+                    className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                      unitFilter === key
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
             </div>
-            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-              {(
-                [
-                  ['all', 'Semua'],
-                  ['kontrak', 'Kontrak'],
-                  ['oncall', 'On-call'],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setUnitFilter(key)}
-                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
-                    unitFilter === key
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
+
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                id="planning-unit-search"
+                type="search"
+                value={unitSearch}
+                onChange={(e) => setUnitSearch(e.target.value)}
+                placeholder="Cari armada (nopol, vendor, tipe unit, driver, project/tujuan)..."
+                className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
             </div>
           </div>
 
@@ -777,24 +811,48 @@ export const PlanningBoard: React.FC<PlanningBoardProps> = ({
             aria-label="Armada Terpakai"
             className="bg-white border border-slate-200 rounded-lg overflow-hidden"
           >
-            <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2">
+            <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Truck className="w-4 h-4 text-blue-700" />
                 <h4 className="text-sm font-semibold text-slate-900">
                   Armada Terpakai ({usedUnits.length})
                 </h4>
               </div>
-              <span className="text-xs text-slate-500">
-                Tarik / pilih order untuk tambah Rit atau Console
-              </span>
+              <div className="flex items-center gap-3">
+                <span className="hidden sm:inline text-xs text-slate-500">
+                  Tarik / pilih order untuk tambah Rit atau Console
+                </span>
+                <button
+                  id="toggle-used-units"
+                  type="button"
+                  aria-expanded={showUsedUnits}
+                  onClick={() => setShowUsedUnits((prev) => !prev)}
+                  className="px-2.5 py-1 text-xs font-medium rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  {showUsedUnits ? (
+                    <>
+                      <ChevronUp className="w-3.5 h-3.5" />
+                      Sembunyikan
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown className="w-3.5 h-3.5" />
+                      Tampilkan
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
 
-            {usedUnits.length === 0 ? (
-              <div className="p-6 text-center text-xs text-slate-500">
-                Belum ada armada yang terpakai pada tanggal {planDate}.
-              </div>
-            ) : (
-              <div className="divide-y divide-slate-200 max-h-[420px] overflow-y-auto">
+            {showUsedUnits &&
+              (usedUnits.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500">
+                  {unitSearch.trim()
+                    ? `Tidak ada armada terpakai yang cocok dengan "${unitSearch}".`
+                    : `Belum ada armada yang terpakai pada tanggal ${planDate}.`}
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-200 max-h-[420px] overflow-y-auto">
                 {usedUnits.map((unit) => {
                   const isOnCall = unit.isOnCall || unit.vendorType === 'On-call';
                   const ritMap = ordersByUnit.get(unit.id);
@@ -1027,7 +1085,7 @@ export const PlanningBoard: React.FC<PlanningBoardProps> = ({
                   );
                 })}
               </div>
-            )}
+              ))}
           </section>
 
           {/* Section 2: Armada Tersedia */}
@@ -1035,24 +1093,48 @@ export const PlanningBoard: React.FC<PlanningBoardProps> = ({
             aria-label="Armada Tersedia"
             className="bg-white border border-slate-200 rounded-lg overflow-hidden"
           >
-            <div className="px-4 py-3 border-b border-slate-200 bg-emerald-50/40 flex items-center justify-between gap-2">
+            <div className="px-4 py-3 border-b border-slate-200 bg-emerald-50/40 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Truck className="w-4 h-4 text-emerald-700" />
                 <h4 className="text-sm font-semibold text-slate-900">
                   Armada Tersedia ({availableUnits.length})
                 </h4>
               </div>
-              <span className="text-xs text-slate-500">
-                Unit kosong siap dialokasikan
-              </span>
+              <div className="flex items-center gap-3">
+                <span className="hidden sm:inline text-xs text-slate-500">
+                  Unit kosong siap dialokasikan
+                </span>
+                <button
+                  id="toggle-available-units"
+                  type="button"
+                  aria-expanded={showAvailableUnits}
+                  onClick={() => setShowAvailableUnits((prev) => !prev)}
+                  className="px-2.5 py-1 text-xs font-medium rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  {showAvailableUnits ? (
+                    <>
+                      <ChevronUp className="w-3.5 h-3.5" />
+                      Sembunyikan
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown className="w-3.5 h-3.5" />
+                      Tampilkan
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
 
-            {availableUnits.length === 0 ? (
-              <div className="p-6 text-center text-xs text-slate-500">
-                Semua unit pada filter ini sudah terpakai.
-              </div>
-            ) : (
-              <div className="p-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[420px] overflow-y-auto">
+            {showAvailableUnits &&
+              (availableUnits.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500">
+                  {unitSearch.trim()
+                    ? `Tidak ada armada tersedia yang cocok dengan "${unitSearch}".`
+                    : 'Semua unit pada filter ini sudah terpakai.'}
+                </div>
+              ) : (
+                <div className="p-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[420px] overflow-y-auto">
                 {availableUnits.map((unit) => {
                   const isOnCall = unit.isOnCall || unit.vendorType === 'On-call';
                   const isMaint = unit.status === 'maintenance';
@@ -1135,7 +1217,7 @@ export const PlanningBoard: React.FC<PlanningBoardProps> = ({
                   );
                 })}
               </div>
-            )}
+              ))}
           </section>
         </div>
       </div>

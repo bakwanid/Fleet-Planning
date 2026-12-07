@@ -24,6 +24,17 @@ function sortOrdersForExport(orders: FleetOrder[]): FleetOrder[] {
   });
 }
 
+function stampPdfPageNumbers(doc: jsPDF): void {
+  const pageCount = doc.getNumberOfPages();
+  for (let i = 1; i <= pageCount; i += 1) {
+    doc.setPage(i);
+    const height = doc.internal.pageSize.getHeight();
+    doc.setFontSize(8);
+    doc.setTextColor(148, 163, 184);
+    doc.text(`Halaman ${i} / ${pageCount}`, 14, height - 6);
+  }
+}
+
 export function exportPlanningToExcel(planDate: string, orders: FleetOrder[]): void {
   const sorted = sortOrdersForExport(orders);
   const rows = sorted.map((o) => ({
@@ -130,6 +141,7 @@ export function exportPlanningToPdf(planDate: string, orders: FleetOrder[]): voi
     ]),
   });
 
+  stampPdfPageNumbers(doc);
   doc.save(`Fleet-Planning-${planDate}.pdf`);
 }
 
@@ -671,6 +683,7 @@ export function exportDashboardToPdf(params: DashboardExportParams): void {
         : [['Tidak ada pelanggaran minimum koli pada periode ini', '-', '-', '-', '-', '-', '-']],
   });
 
+  stampPdfPageNumbers(doc);
   doc.save(`Dashboard-Utilisasi-${fileSuffix}.pdf`);
 }
 

@@ -270,7 +270,7 @@ export default function App() {
         </nav>
       </header>
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-8 py-6">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-8 py-6 pb-12">
         {dataError && (
           <div
             role="alert"

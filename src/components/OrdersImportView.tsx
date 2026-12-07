@@ -9,6 +9,10 @@ import {
   CheckCircle2,
   Trash2,
   MessageCircle,
+  ChevronDown,
+  ChevronUp,
+  Search,
+  X,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { downloadSampleExcelTemplate } from '../lib/exportUtils';
@@ -19,6 +23,12 @@ import {
   normalizeUnitType,
   parseExcelRows,
 } from '../lib/fleetRules';
+import {
+  filterOrdersList,
+  getDistinctPickups,
+  getDistinctProjects,
+  type OrderAllocationFilter,
+} from '../lib/searchFilters';
 import type {
   FleetOrder,
   MasterDataBundle,
@@ -69,10 +79,17 @@ export const OrdersImportView: React.FC<OrdersImportViewProps> = ({
   onRefreshMaster,
   onGoToPlanning,
 }) => {
-  const [mode, setMode] = useState<'import' | 'manual'>('import');
+  const [showManual, setShowManual] = useState(true);
+  const [showImportExcel, setShowImportExcel] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  // Order list search & filters
+  const [orderSearch, setOrderSearch] = useState('');
+  const [orderProjectFilter, setOrderProjectFilter] = useState('');
+  const [orderPickupFilter, setOrderPickupFilter] = useState('');
+  const [orderAllocFilter, setOrderAllocFilter] = useState<OrderAllocationFilter>('all');
 
   // Manual order state
   const [mDate, setMDate] = useState(planDate);
@@ -279,6 +296,41 @@ export const OrdersImportView: React.FC<OrdersImportViewProps> = ({
     }
   };
 
+  const availableOrderProjects = useMemo(() => {
+    const merged = new Set([
+      ...master.customers.map((c) => c.name),
+      ...getDistinctProjects(orders),
+    ]);
+    return Array.from(merged).sort((a, b) => a.localeCompare(b));
+  }, [master.customers, orders]);
+
+  const availableOrderPickups = useMemo(() => getDistinctPickups(orders), [orders]);
+
+  const filteredOrders = useMemo(
+    () =>
+      filterOrdersList(orders, {
+        query: orderSearch,
+        project: orderProjectFilter,
+        pickup: orderPickupFilter,
+        allocationOrStatus: orderAllocFilter,
+      }),
+    [orders, orderSearch, orderProjectFilter, orderPickupFilter, orderAllocFilter]
+  );
+
+  const hasOrderListFilter = Boolean(
+    orderSearch.trim() ||
+      orderProjectFilter ||
+      orderPickupFilter ||
+      orderAllocFilter !== 'all'
+  );
+
+  const resetOrderListFilters = () => {
+    setOrderSearch('');
+    setOrderProjectFilter('');
+    setOrderPickupFilter('');
+    setOrderAllocFilter('all');
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -291,31 +343,44 @@ export const OrdersImportView: React.FC<OrdersImportViewProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-            <button
-              type="button"
-              onClick={() => setMode('import')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                mode === 'import'
-                  ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Import Excel
-            </button>
-            <button
-              type="button"
-              onClick={() => setMode('manual')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                mode === 'manual'
-                  ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Input Manual
-            </button>
-          </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {canEdit && (
+            <>
+              <button
+                id="toggle-manual-order"
+                type="button"
+                aria-expanded={showManual}
+                onClick={() => setShowManual((prev) => !prev)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
+                  showManual
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                {showManual ? 'Sembunyikan Input Manual' : 'Tampilkan Input Manual'}
+              </button>
+              <button
+                id="toggle-import-excel"
+                type="button"
+                aria-expanded={showImportExcel}
+                onClick={() => setShowImportExcel((prev) => !prev)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
+                  showImportExcel
+                    ? 'bg-blue-700 text-white border-blue-700'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                {showImportExcel ? 'Sembunyikan Import Excel' : 'Tampilkan Import Excel'}
+                {showImportExcel ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </>
+          )}
           <button
             type="button"
             onClick={onGoToPlanning}
@@ -340,9 +405,295 @@ export const OrdersImportView: React.FC<OrdersImportViewProps> = ({
         </div>
       )}
 
-      {mode === 'import' && (
-        <div className="space-y-6">
+      {showManual && canEdit && (
+        <form
+          id="manual-order-section"
+          onSubmit={handleCreateManualOrder}
+          className="bg-white border border-slate-200 rounded-lg p-5 space-y-4"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-slate-900">
+              Input Order Pengiriman Manual
+            </h3>
+            <button
+              type="button"
+              onClick={() => setShowManual(false)}
+              className="text-xs text-slate-500 hover:text-slate-800 inline-flex items-center gap-1 cursor-pointer"
+            >
+              <ChevronUp className="w-3.5 h-3.5" />
+              Sembunyikan
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <div>
+              <label
+                htmlFor="manual-plan-date"
+                className="block text-xs font-medium text-slate-700 mb-1"
+              >
+                Tanggal Plan
+              </label>
+              <input
+                id="manual-plan-date"
+                type="date"
+                required
+                value={mDate}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setMDate(val);
+                  if (!mDeliveryTouched) setMDeliveryDate(val);
+                }}
+                className="w-full px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="manual-delivery-date"
+                className="block text-xs font-medium text-slate-700 mb-1"
+              >
+                Tanggal Kirim
+              </label>
+              <input
+                id="manual-delivery-date"
+                type="date"
+                required
+                value={mDeliveryDate}
+                onChange={(e) => {
+                  setMDeliveryDate(e.target.value);
+                  setMDeliveryTouched(true);
+                }}
+                className="w-full px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Project / Customer
+              </label>
+              <select
+                value={mProject}
+                onChange={(e) => handleProjectChange(e.target.value)}
+                className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-md bg-white"
+              >
+                {master.customers.map((c) => (
+                  <option key={c.id} value={c.name}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Pickup &amp; Rute
+              </label>
+              <div className="flex gap-2">
+                <input
+                  value={mPickup}
+                  onChange={(e) => setMPickup(e.target.value)}
+                  placeholder="Pickup (F14)"
+                  className="w-1/2 px-2.5 py-1.5 text-sm border border-slate-300 rounded-md"
+                />
+                <input
+                  value={mRoute}
+                  onChange={(e) => setMRoute(e.target.value)}
+                  placeholder="Rute"
+                  className="w-1/2 px-2.5 py-1.5 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Tujuan (Destination) *
+              </label>
+              <input
+                required
+                value={mDestination}
+                onChange={(e) => setMDestination(e.target.value)}
+                placeholder="Nama toko / gudang tujuan"
+                className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Jumlah Koli (COLLY) *
+              </label>
+              <input
+                type="number"
+                min={0}
+                required
+                value={mColly}
+                onChange={(e) => setMColly(e.target.value)}
+                className="w-full px-3 py-1.5 text-sm font-mono tabular-nums border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Tipe Unit Diminta
+              </label>
+              <select
+                value={mUnitCharge}
+                onChange={(e) => setMUnitCharge(e.target.value)}
+                className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-md bg-white"
+              >
+                {master.unitTypes.map((t) => (
+                  <option key={t.id} value={t.code}>
+                    {t.code}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Status Trip
+              </label>
+              <select
+                value={mStatus}
+                onChange={(e) => setMStatus(e.target.value as TripStatus)}
+                className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-md bg-white"
+              >
+                <option value="Contract">Contract</option>
+                <option value="On-call">On-call</option>
+                <option value="Dedicated">Dedicated</option>
+                <option value="DSV">DSV</option>
+                <option value="Reroute">Reroute</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Rit
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={6}
+                value={mRit}
+                onChange={(e) => setMRit(e.target.value)}
+                className="w-full px-3 py-1.5 text-sm font-mono tabular-nums border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Jam Muat (REMARKS)
+              </label>
+              <input
+                value={mRemarks}
+                onChange={(e) => setMRemarks(e.target.value)}
+                placeholder="Jam 08:00"
+                className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Catatan / Console (NOTED)
+              </label>
+              <input
+                value={mNoted}
+                onChange={(e) => setMNoted(e.target.value)}
+                placeholder="Misal: CONSOLE 1"
+                className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Nopol (opsional)
+              </label>
+              <input
+                value={mNopol}
+                onChange={(e) => setMNopol(e.target.value)}
+                placeholder="Kosongkan jika belum alokasi"
+                className="w-full px-3 py-1.5 text-sm font-mono uppercase border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Vendor (opsional)
+              </label>
+              <input
+                value={mVendor}
+                onChange={(e) => setMVendor(e.target.value)}
+                className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Unit Aktual (opsional)
+              </label>
+              <input
+                value={mActualUnit}
+                onChange={(e) => setMActualUnit(e.target.value)}
+                className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Driver &amp; ATD
+              </label>
+              <div className="flex gap-2">
+                <input
+                  value={mDriver}
+                  onChange={(e) => setMDriver(e.target.value)}
+                  placeholder="Nama driver"
+                  className="w-3/5 px-2.5 py-1.5 text-sm border border-slate-300 rounded-md"
+                />
+                <input
+                  value={mAtd}
+                  onChange={(e) => setMAtd(e.target.value)}
+                  placeholder="ATD"
+                  className="w-2/5 px-2.5 py-1.5 text-sm border border-slate-300 rounded-md"
+                />
+              </div>
+            </div>
+            <div>
+              <label
+                htmlFor="manual-driver-phone"
+                className="block text-xs font-medium text-slate-700 mb-1"
+              >
+                No. HP / WA Driver (opsional)
+              </label>
+              <input
+                id="manual-driver-phone"
+                type="tel"
+                value={mDriverPhone}
+                onChange={(e) => setMDriverPhone(e.target.value)}
+                placeholder="08123456789"
+                className="w-full px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-md"
+              />
+            </div>
+          </div>
+
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={saving}
+              className="px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-medium rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              {saving ? 'Menyimpan...' : 'Simpan Order'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {showImportExcel && (
+        <div id="import-excel-section" className="space-y-6">
           <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-5">
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200">
+              <div className="flex items-center gap-2">
+                <FileSpreadsheet className="w-4 h-4 text-blue-700" />
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Import Excel (Data Plan All)
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowImportExcel(false)}
+                className="text-xs text-slate-500 hover:text-slate-800 inline-flex items-center gap-1 cursor-pointer"
+              >
+                <ChevronUp className="w-3.5 h-3.5" />
+                Sembunyikan
+              </button>
+            </div>
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="flex flex-wrap items-center gap-3">
                 <label className="px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-medium rounded-lg cursor-pointer inline-flex items-center gap-2 transition-colors">
@@ -628,271 +979,89 @@ export const OrdersImportView: React.FC<OrdersImportViewProps> = ({
         </div>
       )}
 
-      {mode === 'manual' && canEdit && (
-        <form
-          onSubmit={handleCreateManualOrder}
-          className="bg-white border border-slate-200 rounded-lg p-5 space-y-4"
-        >
-          <h3 className="text-sm font-semibold text-slate-900">
-            Input Order Pengiriman Manual
-          </h3>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-            <div>
-              <label
-                htmlFor="manual-plan-date"
-                className="block text-xs font-medium text-slate-700 mb-1"
-              >
-                Tanggal Plan
-              </label>
-              <input
-                id="manual-plan-date"
-                type="date"
-                required
-                value={mDate}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setMDate(val);
-                  if (!mDeliveryTouched) setMDeliveryDate(val);
-                }}
-                className="w-full px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-md"
-              />
-            </div>
-            <div>
-              <label
-                htmlFor="manual-delivery-date"
-                className="block text-xs font-medium text-slate-700 mb-1"
-              >
-                Tanggal Kirim
-              </label>
-              <input
-                id="manual-delivery-date"
-                type="date"
-                required
-                value={mDeliveryDate}
-                onChange={(e) => {
-                  setMDeliveryDate(e.target.value);
-                  setMDeliveryTouched(true);
-                }}
-                className="w-full px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-md"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Project / Customer
-              </label>
-              <select
-                value={mProject}
-                onChange={(e) => handleProjectChange(e.target.value)}
-                className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-md bg-white"
-              >
-                {master.customers.map((c) => (
-                  <option key={c.id} value={c.name}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Pickup &amp; Rute
-              </label>
-              <div className="flex gap-2">
-                <input
-                  value={mPickup}
-                  onChange={(e) => setMPickup(e.target.value)}
-                  placeholder="Pickup (F14)"
-                  className="w-1/2 px-2.5 py-1.5 text-sm border border-slate-300 rounded-md"
-                />
-                <input
-                  value={mRoute}
-                  onChange={(e) => setMRoute(e.target.value)}
-                  placeholder="Rute"
-                  className="w-1/2 px-2.5 py-1.5 text-sm border border-slate-300 rounded-md"
-                />
-              </div>
-            </div>
-
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Tujuan (Destination) *
-              </label>
-              <input
-                required
-                value={mDestination}
-                onChange={(e) => setMDestination(e.target.value)}
-                placeholder="Nama toko / gudang tujuan"
-                className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Jumlah Koli (COLLY) *
-              </label>
-              <input
-                type="number"
-                min={0}
-                required
-                value={mColly}
-                onChange={(e) => setMColly(e.target.value)}
-                className="w-full px-3 py-1.5 text-sm font-mono tabular-nums border border-slate-300 rounded-md"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Tipe Unit Diminta
-              </label>
-              <select
-                value={mUnitCharge}
-                onChange={(e) => setMUnitCharge(e.target.value)}
-                className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-md bg-white"
-              >
-                {master.unitTypes.map((t) => (
-                  <option key={t.id} value={t.code}>
-                    {t.code}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Status Trip
-              </label>
-              <select
-                value={mStatus}
-                onChange={(e) => setMStatus(e.target.value as TripStatus)}
-                className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-md bg-white"
-              >
-                <option value="Contract">Contract</option>
-                <option value="On-call">On-call</option>
-                <option value="Dedicated">Dedicated</option>
-                <option value="DSV">DSV</option>
-                <option value="Reroute">Reroute</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Rit
-              </label>
-              <input
-                type="number"
-                min={1}
-                max={6}
-                value={mRit}
-                onChange={(e) => setMRit(e.target.value)}
-                className="w-full px-3 py-1.5 text-sm font-mono tabular-nums border border-slate-300 rounded-md"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Jam Muat (REMARKS)
-              </label>
-              <input
-                value={mRemarks}
-                onChange={(e) => setMRemarks(e.target.value)}
-                placeholder="Jam 08:00"
-                className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Catatan / Console (NOTED)
-              </label>
-              <input
-                value={mNoted}
-                onChange={(e) => setMNoted(e.target.value)}
-                placeholder="Misal: CONSOLE 1"
-                className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Nopol (opsional)
-              </label>
-              <input
-                value={mNopol}
-                onChange={(e) => setMNopol(e.target.value)}
-                placeholder="Kosongkan jika belum alokasi"
-                className="w-full px-3 py-1.5 text-sm font-mono uppercase border border-slate-300 rounded-md"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Vendor (opsional)
-              </label>
-              <input
-                value={mVendor}
-                onChange={(e) => setMVendor(e.target.value)}
-                className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Unit Aktual (opsional)
-              </label>
-              <input
-                value={mActualUnit}
-                onChange={(e) => setMActualUnit(e.target.value)}
-                className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Driver &amp; ATD
-              </label>
-              <div className="flex gap-2">
-                <input
-                  value={mDriver}
-                  onChange={(e) => setMDriver(e.target.value)}
-                  placeholder="Nama driver"
-                  className="w-3/5 px-2.5 py-1.5 text-sm border border-slate-300 rounded-md"
-                />
-                <input
-                  value={mAtd}
-                  onChange={(e) => setMAtd(e.target.value)}
-                  placeholder="ATD"
-                  className="w-2/5 px-2.5 py-1.5 text-sm border border-slate-300 rounded-md"
-                />
-              </div>
-            </div>
-            <div>
-              <label
-                htmlFor="manual-driver-phone"
-                className="block text-xs font-medium text-slate-700 mb-1"
-              >
-                No. HP / WA Driver (opsional)
-              </label>
-              <input
-                id="manual-driver-phone"
-                type="tel"
-                value={mDriverPhone}
-                onChange={(e) => setMDriverPhone(e.target.value)}
-                placeholder="08123456789"
-                className="w-full px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-md"
-              />
-            </div>
-          </div>
-
-          <div className="flex justify-end">
-            <button
-              type="submit"
-              disabled={saving}
-              className="px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-medium rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              {saving ? 'Menyimpan...' : 'Simpan Order'}
-            </button>
-          </div>
-        </form>
-      )}
-
       {/* Orders list for selected planDate */}
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-slate-900">
-            Daftar Order Tanggal {planDate} ({orders.length})
-          </h3>
+        <div className="px-4 py-3 border-b border-slate-200 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-slate-900">
+              Daftar Order Tanggal {planDate} ({filteredOrders.length}
+              {hasOrderListFilter ? ` dari ${orders.length}` : ''})
+            </h3>
+            {hasOrderListFilter && (
+              <button
+                id="orders-list-reset"
+                type="button"
+                onClick={resetOrderListFilters}
+                className="text-xs font-medium text-blue-700 hover:text-blue-900 inline-flex items-center gap-1 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+                Reset Filter
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+            <div className="relative lg:col-span-2">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                id="orders-list-search"
+                type="search"
+                value={orderSearch}
+                onChange={(e) => setOrderSearch(e.target.value)}
+                placeholder="Cari project, pickup, tujuan, nopol, driver, catatan..."
+                className="w-full pl-8 pr-2.5 py-1.5 text-xs border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
+
+            <select
+              id="orders-list-project"
+              aria-label="Filter Project"
+              value={orderProjectFilter}
+              onChange={(e) => setOrderProjectFilter(e.target.value)}
+              className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
+            >
+              <option value="">Semua Project</option>
+              {availableOrderProjects.map((p) => (
+                <option key={p} value={p}>
+                  {p}
+                </option>
+              ))}
+            </select>
+
+            <select
+              id="orders-list-pickup"
+              aria-label="Filter Pickup"
+              value={orderPickupFilter}
+              onChange={(e) => setOrderPickupFilter(e.target.value)}
+              className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
+            >
+              <option value="">Semua Pickup</option>
+              {availableOrderPickups.map((pk) => (
+                <option key={pk} value={pk}>
+                  Pickup: {pk}
+                </option>
+              ))}
+            </select>
+
+            <select
+              id="orders-list-status"
+              aria-label="Filter Status dan Alokasi"
+              value={orderAllocFilter}
+              onChange={(e) =>
+                setOrderAllocFilter(e.target.value as OrderAllocationFilter)
+              }
+              className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
+            >
+              <option value="all">Semua Status / Alokasi</option>
+              <option value="allocated">Sudah Alokasi</option>
+              <option value="unallocated">Belum Alokasi</option>
+              <option value="Contract">Contract</option>
+              <option value="On-call">On-call</option>
+              <option value="Dedicated">Dedicated</option>
+              <option value="DSV">DSV</option>
+              <option value="Reroute">Reroute</option>
+            </select>
+          </div>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs sm:text-sm">
@@ -912,17 +1081,19 @@ export const OrdersImportView: React.FC<OrdersImportViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
-              {orders.length === 0 ? (
+              {filteredOrders.length === 0 ? (
                 <tr>
                   <td
                     colSpan={canEdit ? 11 : 10}
                     className="py-6 px-4 text-center text-slate-500"
                   >
-                    Belum ada order pada tanggal {planDate}.
+                    {orders.length === 0
+                      ? `Belum ada order pada tanggal ${planDate}.`
+                      : 'Tidak ada order yang cocok dengan filter atau pencarian saat ini.'}
                   </td>
                 </tr>
               ) : (
-                orders.map((o) => {
+                filteredOrders.map((o) => {
                   const waUrl = buildWhatsAppUrl(o.driverPhone);
                   const effectiveDeliv = o.deliveryDate || o.planDate;
                   return (
